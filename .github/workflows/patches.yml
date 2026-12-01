@@ -1,0 +1,24 @@
+name: Patches
+
+# Checks that Omega's patches apply to the Zed release upstream.json names,
+# and runs the scripts' tests, on every push and pull request.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test the scripts
+        run: node --test
+      - name: Apply the patches to Zed
+        run: node script/apply.js

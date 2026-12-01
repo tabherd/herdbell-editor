@@ -1,0 +1,62 @@
+name: Follow Zed
+
+# Each day, moves Omega to Zed's latest stable release once Omega's patches
+# apply to it: upstream.json is updated on main. If they don't apply, it opens
+# an issue saying so, once per release, and Omega stays where it was until the
+# patches are fixed. Run it by hand from the Actions tab too.
+#
+# Building and publishing Omega from the new release will follow its update
+# here, once Omega builds (Phase 2 of tleeadams/tabherd's docs/omega.md).
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: follow-zed
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Look for a newer Zed release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node script/upstream.js --update >> "$GITHUB_OUTPUT"
+      - name: Apply Omega's patches to it
+        if: steps.upstream.outputs.tag
+        run: node script/apply.js
+      - name: Move Omega to it
+        if: steps.upstream.outputs.tag
+        env:
+          TAG: ${{ steps.upstream.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add upstream.json
+          git commit -m "Follow Zed $TAG"
+          git push
+      - name: Say the patches don't apply
+        if: failure() && steps.upstream.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Omega's patches don't apply to Zed $TAG"
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json title --jq "map(select(.title == \"$title\")) | length")
+          if [ "$open" = 0 ]; then
+            gh issue create --title "$title" --body "Follow Zed couldn't apply Omega's patches to Zed's $TAG release, so Omega stays on its current one. The run says which patch stopped: $RUN
+
+          Rebase the omega branch onto $TAG in a clone of Zed, fix the patch, export the patches with \`node script/export.js\`, and update upstream.json to $TAG in the same pull request."
+          fi
