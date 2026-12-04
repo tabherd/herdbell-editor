@@ -1,6 +1,6 @@
 # Herdbell Editor
 
-Herdbell Editor is the [Zed](https://zed.dev) editor, built from Zed's own releases, with a few changes so that other programs can see and steer what its agent is doing. It's a [Herdbell](https://github.com/herdbell/spec) bell, made for [Tabherd](https://github.com/tleeadams/tabherd), the dashboard for coding agents, which can then show each agent thread exactly: working, waiting for your approval, or idle, and go to it, prompt it or stop it. It's a separate app, run instead of Zed, with its own name, folders and updates.
+Herdbell Editor is the [Zed](https://zed.dev) editor, built from Zed's own releases, with a few changes so that other programs can see and steer what its agent is doing. It's a [Herdbell](https://github.com/tabherd/herdbell) bell, made for [Tabherd](https://github.com/tabherd/tabherd), the dashboard for coding agents, which can then show each agent thread exactly: working, waiting for your approval, or idle, and go to it, prompt it or stop it. It's a separate app, run instead of Zed, with its own name, folders and updates.
 
 Herdbell Editor is an independent project. It isn't made or endorsed by Zed Industries. Zed's name appears here only to say what Herdbell Editor is built from.
 

@@ -2,7 +2,7 @@
 
 *Plan, 2026-12-04. Phase 1, Zed in Tabherd, is built; see [Phases](#phases). Zed's source was read at main `9a1128236` (stable 1.30.2) on 2026-11-30, and its updater again at v1.31.0 (`d62d34e767`) on 2026-12-04; the line numbers below are from there.*
 
-Herdbell Editor is the Zed editor, built from Zed's own releases, with a few changes so that other programs can see and steer what its agent is doing. It's a separate app, run instead of Zed, with its own name, folders and updates. It's a bell: it writes the [Herdbell format](https://github.com/herdbell/spec), so Tabherd, or any other program that reads it, can show each of its agent threads exactly. Tabherd supports Herdbell Editor fully, and Zed as far as Zed allows; Tabherd's [docs/herdbell.md](https://github.com/tleeadams/tabherd/blob/develop/docs/herdbell.md) says how far.
+Herdbell Editor is the Zed editor, built from Zed's own releases, with a few changes so that other programs can see and steer what its agent is doing. It's a separate app, run instead of Zed, with its own name, folders and updates. It's a bell: it writes the [Herdbell format](https://github.com/tabherd/herdbell), so Tabherd, or any other program that reads it, can show each of its agent threads exactly. Tabherd supports Herdbell Editor fully, and Zed as far as Zed allows; Tabherd's [docs/herdbell.md](https://github.com/tabherd/tabherd/blob/develop/docs/herdbell.md) says how far.
 
 ## Why
 
@@ -22,7 +22,7 @@ Three sets of changes, kept as patch files applied to a pinned Zed release, as [
 So that Herdbell Editor installs and runs beside Zed:
 
 - **Name:** Herdbell Editor. **Command:** `hbe`.
-- **Identifiers:** `io.github.herdbell.Editor` as the macOS bundle and Linux app id, `herdbell.Editor` for Windows notifications, and new installer GUIDs.
+- **Identifiers:** `io.github.tabherd.HerdbellEditor` as the macOS bundle and Linux app id, `tabherd.HerdbellEditor` for Windows notifications, and new installer GUIDs.
 - **Links:** `herdbell-editor://`, and `herdbell-editor-cli://` for the command's own use. `herdbell://` is left for Herdbell as a whole.
 - **Folders:** `APP_NAME = "Herdbell Editor"` in `crates/paths/src/paths.rs:17-18`, whose comment says forks should change it, with `herdbell-editor` as the lowercase form Linux's folders use, rather than one with a space. That moves the data, config and log folders, the log file and the Linux socket.
 - **Running beside Zed:** another base port for the single-instance check on macOS (`mac_only_instance.rs:17-39`). The Windows lock and pipe names follow the identifiers.
@@ -34,7 +34,7 @@ So that Herdbell Editor installs and runs beside Zed:
 
 ### 2. Its own updates
 
-- `get_release_asset` in `crates/auto_update/src/auto_update.rs` asks GitHub for Herdbell Editor's latest release (`api.github.com/repos/herdbell/editor/releases/latest`, or `/tags/v<version>`). It takes the version from the release's tag and the download from its file for this system and processor, and checks the download against the release's `.sha256` file. Zed's own check is only HTTPS.
+- `get_release_asset` in `crates/auto_update/src/auto_update.rs` asks GitHub for Herdbell Editor's latest release (`api.github.com/repos/tabherd/herdbell-editor/releases/latest`, or `/tags/v<version>`). It takes the version from the release's tag and the download from its file for this system and processor, and checks the download against the release's `.sha256` file. Zed's own check is only HTTPS.
 - The install steps use Herdbell Editor's names: the disk image's volume (`auto_update.rs:1206`), the Linux archive's folder (`:1164-1169`), and the Windows program names (`crates/auto_update_helper/src/updater.rs`).
 - The release notes come from the GitHub release (`auto_update.rs:344-356`, `auto_update_ui.rs:109-110`).
 - SSH remote development is off in the first release: the same function downloads the remote server, which Herdbell Editor doesn't publish yet.
@@ -55,7 +55,7 @@ Putting Herdbell Editor's version in Zed's own doesn't work: edit predictions wo
 
 At the place where Zed takes and drops its keep-awake request for a thread (`acp_thread.rs:8045-8075`), which serves Zed's agent and the external ones alike, Herdbell Editor also:
 
-- **Writes each thread's status file,** as the [Herdbell format](https://github.com/herdbell/spec/blob/main/SPEC.md) says, to `~/.herdbell/status/herdbell-editor/`: `working`, `waiting` (with the tool and what it wants to do), `idle` or `cancelled`, with the time it changed, the agent, the folder, the title, Herdbell Editor's version and process ID, and the actions below. It needs no setting: Tabherd just reads it.
+- **Writes each thread's status file,** as the [Herdbell format](https://github.com/tabherd/herdbell/blob/main/SPEC.md) says, to `~/.herdbell/status/herdbell-editor/`: `working`, `waiting` (with the tool and what it wants to do), `idle` or `cancelled`, with the time it changed, the agent, the folder, the title, Herdbell Editor's version and process ID, and the actions below. It needs no setting: Tabherd just reads it.
 - **Runs hooks,** set in `agent.hooks`: a command for any of the format's events, `turn_started`, `approval_needed`, `tool_started`, `turn_ended` and `turn_cancelled`, given the thread's status as JSON on its standard input, as Claude Code's hooks are. A hook that fails or runs too long is logged and left behind; it never holds the agent up.
 - **Opens a thread from a link:** `herdbell-editor://agent/thread/<id>` brings its window forward with that thread open. It's the status file's `open` action, which Tabherd uses for Go to window and Resume.
 - **Takes a prompt or a cancel from the command line:** `hbe agent send <thread id> <prompt>` and `hbe agent cancel <thread id>`, through the channel `hbe` already uses to talk to the running app. They're the status file's `send` and `cancel` actions, which Tabherd uses for Catch up and Stop.
@@ -64,7 +64,7 @@ The changes stay small and together, so each new Zed release takes them with lit
 
 ## Releases
 
-A public repository, `herdbell/editor`, under GPL-3.0-or-later, as Zed's editor is. GitHub's standard runners are free for public repositories.
+A public repository, `tabherd/herdbell-editor`, beside Tabherd in the `tabherd` organization, under GPL-3.0-or-later, as Zed's editor is. GitHub's standard runners are free for public repositories.
 
 ```
 upstream.json        the Zed release Herdbell Editor is built on, and its own version
@@ -77,11 +77,11 @@ script/              applies the patches, builds and packages
 - **Builds:** macOS on Apple silicon (`.dmg`), Windows x64 (installer) and Linux x64 (`.tar.gz`), from Zed's own `script/bundle-mac`, `script/bundle-windows.ps1` and `script/bundle-linux` once they're renamed. Zed's workflows are generated by `cargo xtask workflows` for its own runners; Herdbell Editor's run on GitHub's. Zed's nightly uploads, Slack, Sentry, its GitHub app and its compliance jobs are left out.
 - **Build time:** Zed's 1.30.2 bundles took 14 to 33 minutes each on its 32-core runners, and its tests 10 to 12. Expect two to four times that on GitHub's standard runners.
 - **Signing:** as Tabherd's. The macOS app is signed ad hoc until the Apple keys are set up, then signed and notarized (`script/bundle-mac` reads `MACOS_CERTIFICATE` and `APPLE_NOTARIZATION_KEY`). Windows waits on SignPath, as Tabherd does. Linux isn't signed.
-- **Homebrew:** a cask, `herdbell-editor`, in `tleeadams/tap`, beside Tabherd's.
+- **Homebrew:** a cask, `herdbell-editor`, in `tabherd/tap`, beside Tabherd's formula.
 
 ## In Tabherd
 
-Tabherd reads Herdbell Editor as it reads any bell: each thread's state and actions from its status file. The rest of a thread, its model, last prompt and reply, tools and history, comes from `threads.db` in Herdbell Editor's folder, as it does for Zed. Tabherd's [docs/herdbell.md](https://github.com/tleeadams/tabherd/blob/develop/docs/herdbell.md) has the details.
+Tabherd reads Herdbell Editor as it reads any bell: each thread's state and actions from its status file. The rest of a thread, its model, last prompt and reply, tools and history, comes from `threads.db` in Herdbell Editor's folder, as it does for Zed. Tabherd's [docs/herdbell.md](https://github.com/tabherd/tabherd/blob/develop/docs/herdbell.md) has the details.
 
 ## Decisions
 
@@ -93,7 +93,7 @@ Taken (2026-12-01):
 
 Taken (2026-12-04):
 
-4. **Name:** Herdbell Editor, with `hbe` for the command. Herdbell is the family: the format, and every bell that writes it, in the `herdbell` organization on GitHub. A first check found no US trademark for HERDBELL in software (classes 9 and 42) and nothing else of the name on GitHub or Homebrew, and no package in Homebrew, Debian, Arch, crates.io, PyPI or npm installs an `hbe` command.
+4. **Name:** Herdbell Editor, with `hbe` for the command. Herdbell is the family: the format, and every bell that writes it, kept with Tabherd in the `tabherd` organization on GitHub. A first check found no US trademark for HERDBELL in software (classes 9 and 42) and nothing else of the name on GitHub or Homebrew, and no package in Homebrew, Debian, Arch, crates.io, PyPI or npm installs an `hbe` command.
 5. **Status files** go in Herdbell's shared folder, as the format says, rather than in the editor's own, so that one reader serves every bell.
 6. **Version numbers:** Zed's version and Herdbell Editor's own semantic version, as in [Version numbers](#version-numbers).
 
