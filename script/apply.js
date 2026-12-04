@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// Zed at the release upstream.json names, with Omega's patches applied, as
-// commits on a branch named `patched`, so each keeps its message and author:
+// Zed at the release upstream.json names, with Herdbell Editor's patches
+// applied, as commits on a branch named `patched`, so each keeps its message
+// and author:
 //
 //   node script/apply.js            in ./zed, which git ignores, cloning Zed there first
 //   node script/apply.js <folder>   in that clone of Zed instead
@@ -11,7 +12,7 @@
 // are applied in name order with `git am --3way`. One that doesn't apply stops
 // it, saying which, and leaves the clone as `git am` left it to look into.
 // It won't touch a clone with changes not yet committed, and never moves any
-// branch but `patched`, so the omega branch you work on is left alone.
+// branch but `patched`, so the herdbell branch you work on is left alone.
 
 const fs = require('fs');
 const path = require('path');
@@ -21,7 +22,7 @@ const { read } = require('./upstream');
 const ROOT = path.join(__dirname, '..');
 const PATCHES = path.join(ROOT, 'patches');
 // Who applied them; each patch keeps its own author.
-const COMMITTER = { GIT_COMMITTER_NAME: 'Omega', GIT_COMMITTER_EMAIL: 'omega@users.noreply.github.com' };
+const COMMITTER = { GIT_COMMITTER_NAME: 'Herdbell Editor', GIT_COMMITTER_EMAIL: 'herdbell@users.noreply.github.com' };
 
 const git = (dir, args, options = {}) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...options });
 

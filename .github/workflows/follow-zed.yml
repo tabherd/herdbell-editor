@@ -1,12 +1,13 @@
 name: Follow Zed
 
-# Each day, moves Omega to Zed's latest stable release once Omega's patches
-# apply to it: upstream.json is updated on main. If they don't apply, it opens
-# an issue saying so, once per release, and Omega stays where it was until the
-# patches are fixed. Run it by hand from the Actions tab too.
+# Each day, moves Herdbell Editor to Zed's latest stable release once its
+# patches apply to it: upstream.json is updated on main. If they don't apply,
+# it opens an issue saying so, once per release, and Herdbell Editor stays
+# where it was until the patches are fixed. Run it by hand from the Actions
+# tab too.
 #
-# Building and publishing Omega from the new release will follow its update
-# here, once Omega builds (Phase 2 of tleeadams/tabherd's docs/omega.md).
+# Building and publishing Herdbell Editor from the new release will follow
+# its update here, once it builds (Phase 2 of docs/plan.md).
 on:
   schedule:
     - cron: '23 7 * * *'
@@ -33,10 +34,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node script/upstream.js --update >> "$GITHUB_OUTPUT"
-      - name: Apply Omega's patches to it
+      - name: Apply Herdbell Editor's patches to it
         if: steps.upstream.outputs.tag
         run: node script/apply.js
-      - name: Move Omega to it
+      - name: Move Herdbell Editor to it
         if: steps.upstream.outputs.tag
         env:
           TAG: ${{ steps.upstream.outputs.tag }}
@@ -53,10 +54,10 @@ jobs:
           TAG: ${{ steps.upstream.outputs.tag }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Omega's patches don't apply to Zed $TAG"
+          title="Herdbell Editor's patches don't apply to Zed $TAG"
           open=$(gh issue list --state open --search "in:title \"$title\"" --json title --jq "map(select(.title == \"$title\")) | length")
           if [ "$open" = 0 ]; then
-            gh issue create --title "$title" --body "Follow Zed couldn't apply Omega's patches to Zed's $TAG release, so Omega stays on its current one. The run says which patch stopped: $RUN
+            gh issue create --title "$title" --body "Follow Zed couldn't apply Herdbell Editor's patches to Zed's $TAG release, so Herdbell Editor stays on its current one. The run says which patch stopped: $RUN
 
-          Rebase the omega branch onto $TAG in a clone of Zed, fix the patch, export the patches with \`node script/export.js\`, and update upstream.json to $TAG in the same pull request."
+          Rebase the herdbell branch onto $TAG in a clone of Zed, fix the patch, export the patches with \`node script/export.js\`, and update upstream.json to $TAG in the same pull request."
           fi

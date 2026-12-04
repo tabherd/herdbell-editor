@@ -1,7 +1,8 @@
 name: Patches
 
-# Checks that Omega's patches apply to the Zed release upstream.json names,
-# and runs the scripts' tests, on every push and pull request.
+# Checks that Herdbell Editor's patches apply to the Zed release
+# upstream.json names, and runs the scripts' tests, on every push and pull
+# request.
 on:
   push:
   pull_request:

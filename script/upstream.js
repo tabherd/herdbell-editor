@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 
-// Which Zed release Omega is built on, as upstream.json says, and whether Zed
-// has a newer one.
+// Which Zed release Herdbell Editor is built on, as upstream.json says, and
+// whether Zed has a newer one.
 //
-//   node script/upstream.js            says which release Omega is on, and Zed's latest
+//   node script/upstream.js            says which release it's on, and Zed's latest
 //   node script/upstream.js --update   moves upstream.json to Zed's latest release if it's
 //                                      newer, and prints tag=<tag> for GitHub Actions
 //
@@ -40,7 +40,7 @@ function newer(a, b) {
 async function latestTag(repository) {
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   const res = await fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': 'omega-upstream', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { accept: 'application/vnd.github+json', 'user-agent': 'herdbell-upstream', ...(token ? { authorization: `Bearer ${token}` } : {}) },
   });
   if (!res.ok) throw new Error(`GitHub answered ${res.status} for ${repository}'s latest release.`);
   const { tag_name: tag } = await res.json();
@@ -65,16 +65,16 @@ async function main() {
   const current = read();
   const tag = await latestTag(current.repository);
   if (!process.argv.includes('--update')) {
-    console.log(`Omega is on ${current.repository} ${current.tag} (${current.commit.slice(0, 10)}). Zed's latest release is ${tag}.`);
+    console.log(`Herdbell Editor is on ${current.repository} ${current.tag} (${current.commit.slice(0, 10)}). Zed's latest release is ${tag}.`);
     return;
   }
   if (!newer(tag, current.tag)) {
-    console.error(`Omega is on ${current.tag}, Zed's latest release.`);
+    console.error(`Herdbell Editor is on ${current.tag}, Zed's latest release.`);
     return;
   }
   const next = { ...current, tag, commit: commitOf(current.repository, tag) };
   fs.writeFileSync(FILE, `${JSON.stringify(next, null, 2)}\n`);
-  console.error(`Zed ${tag} is out, at ${next.commit.slice(0, 10)}; Omega is on ${current.tag}.`);
+  console.error(`Zed ${tag} is out, at ${next.commit.slice(0, 10)}; Herdbell Editor is on ${current.tag}.`);
   console.log(`tag=${tag}`);
 }
 

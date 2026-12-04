@@ -1,4 +1,4 @@
-# Omega's files are LF everywhere. Patches are applied byte for byte, so
-# they're never converted at all.
+# Herdbell Editor's files are LF everywhere. Patches are applied byte for
+# byte, so they're never converted at all.
 * text=auto eol=lf
 *.patch -text
