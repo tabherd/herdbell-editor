@@ -4,7 +4,7 @@ Herdbell Editor is the [Zed](https://zed.dev) editor, built from Zed's own relea
 
 Herdbell Editor is an independent project. It isn't made or endorsed by Zed Industries. Zed's name appears here only to say what Herdbell Editor is built from.
 
-**Status:** not built yet. Herdbell Editor follows Zed 1.31.0, with no changes of its own so far. The plan, the changes it will make and the decisions taken are in [docs/plan.md](docs/plan.md).
+**Status:** not built yet. Herdbell Editor follows Zed 1.31.0. Its patches so far give it its own name, folders and updates; the agent changes are still to come. The plan, the changes it will make and the decisions taken are in [docs/plan.md](docs/plan.md).
 
 ## How it's made
 
