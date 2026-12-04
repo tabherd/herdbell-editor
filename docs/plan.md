@@ -41,21 +41,21 @@ So that Herdbell Editor installs and runs beside Zed:
 
 #### Version numbers
 
-Each release is a Zed release and a revision of Herdbell Editor's own, which goes up when its patches change without a new Zed release, and starts again at 1 with each one.
+Each release has two versions: the Zed release it's built on, and Herdbell Editor's own, a semantic version of its changes. Its own goes up only when the patches change: the patch number for a fix, the minor for something new, such as hooks, and the major for a change that breaks something, such as a new version of the Herdbell format. A new Zed release with the same patches keeps it. It starts at 0.1.0.
 
-- **Tags:** `v<Zed's version>-herdbell.<revision>`, such as `v1.31.0-herdbell.2`. The revision is kept in `upstream.json`, beside Zed's tag. Follow Zed sets it to 1 when it moves to a new release, and the build passes it on as `HERDBELL_REVISION`. A release is published only if its tag matches both, as Zed's own `script/determine-release-channel:20-33` checks its tags.
-- **What it says its version is:** to zed.dev, and to everything else that reads it, exactly Zed's (`1.31.0`), since Herdbell Editor doesn't change `Cargo.toml`. Zed sends it in its requests, and edit predictions check it. People see `1.31.0-herdbell.2`, in About, `hbe --version`, the log and the update notice. The macOS bundle's version stays `1.31.0`, which is all Apple allows, and Windows' file version is `1.31.0.2`.
-- **The updater** compares Zed's version, then the revision, and takes no tag of any other form. Zed's own check (`auto_update.rs:960-968`) can't stay: it drops the revision from the installed version but not from the one it fetches, so `-herdbell.2` would never replace `-herdbell.1`, since semantic versioning puts both before `1.31.0`.
+- **Tags:** `v<Zed's version>-hb.<Herdbell Editor's version>`, such as `v1.31.0-hb.0.2.0`. Herdbell Editor's version is kept in `upstream.json` as `herdbell`, beside Zed's tag. The pull request that changes the patches raises it, Follow Zed leaves it alone, and the build passes it on as `HERDBELL_VERSION`. A release is published only if its tag matches both, as Zed's own `script/determine-release-channel:20-33` checks its tags. Semantic versioning orders these tags as the updater does, since it compares the numbers after `hb` as numbers, so anything that sorts them agrees.
+- **What it says its version is:** to zed.dev, and to everything else that reads it, exactly Zed's (`1.31.0`), since Herdbell Editor doesn't change `Cargo.toml`. Zed sends it in its requests, and edit predictions check it. People see "Herdbell Editor 0.2.0, built on Zed 1.31.0" in About, and `1.31.0-hb.0.2.0` in `hbe --version`, the log, the update notice and the status files' `version`. The macOS bundle's version stays `1.31.0`, which is all Apple allows. Windows' file version has room for only four numbers, so it's `1.31.0.<n>`, with `n` the release workflow's run number; it's only shown, never compared.
+- **The updater** compares Zed's version, then Herdbell Editor's, and takes no tag of any other form. Zed's own check (`auto_update.rs:960-968`) can't stay: it drops everything after the `-` from the installed version but not from the one it fetches, so `-hb.0.2.1` would never replace `-hb.0.2.0`, since semantic versioning puts both before `1.31.0`.
 - **Releases** are made as drafts until every file and its `.sha256` are up, then published as the latest. Never as prereleases, which the updater doesn't see.
-- **Where:** the revision, and the version people see, in the branding module. `init` (`auto_update.rs:277-279`), `get_release_asset` (`:677-738`), `check_if_fetched_version_is_newer_non_nightly` (`:960-968`) and `release_notes_url` (`:345-363`), and their tests. The release notes and update notice in `auto_update_ui.rs` (`:106-112`, `:309-327`). About (`zed/src/zed.rs:1568-1576`), the startup log (`main.rs:339-345`), `system_specs.rs:110-112`, and the version `cli` prints on each system. On Windows, `windows_resources.rs:62-74`, the `build.rs` of `zed`, `cli` and `auto_update_helper`, `bundle-windows.ps1:325-341` and `zed.iss:28`.
+- **Where:** Herdbell Editor's version, and the versions people see, in the branding module. `init` (`auto_update.rs:277-279`), `get_release_asset` (`:677-738`), `check_if_fetched_version_is_newer_non_nightly` (`:960-968`) and `release_notes_url` (`:345-363`), and their tests. The release notes and update notice in `auto_update_ui.rs` (`:106-112`, `:309-327`). About (`zed/src/zed.rs:1568-1576`), the startup log (`main.rs:339-345`), `system_specs.rs:110-112`, and the version `cli` prints on each system. On Windows, `windows_resources.rs:62-74`, the `build.rs` of `zed`, `cli` and `auto_update_helper`, `bundle-windows.ps1:325-341` and `zed.iss:28`.
 
-Putting the revision in Zed's own version doesn't work: edit predictions would ask for an update, and the macOS bundle and Windows installer refuse the form. Nor does build metadata (`+herdbell.2`), which Zed writes its own over.
+Putting Herdbell Editor's version in Zed's own doesn't work: edit predictions would ask for an update, and the macOS bundle and Windows installer refuse the form. Nor does build metadata (`+hb.0.2.0`), which Zed writes its own over.
 
 ### 3. The agent
 
 At the place where Zed takes and drops its keep-awake request for a thread (`acp_thread.rs:8045-8075`), which serves Zed's agent and the external ones alike, Herdbell Editor also:
 
-- **Writes each thread's status file,** as the [Herdbell format](https://github.com/herdbell/spec/blob/main/SPEC.md) says, to `~/.herdbell/status/herdbell-editor/`: `working`, `waiting` (with the tool and what it wants to do), `idle` or `cancelled`, with the time it changed, the agent, the folder, the title, its process ID and the actions below. It needs no setting: Tabherd just reads it.
+- **Writes each thread's status file,** as the [Herdbell format](https://github.com/herdbell/spec/blob/main/SPEC.md) says, to `~/.herdbell/status/herdbell-editor/`: `working`, `waiting` (with the tool and what it wants to do), `idle` or `cancelled`, with the time it changed, the agent, the folder, the title, Herdbell Editor's version and process ID, and the actions below. It needs no setting: Tabherd just reads it.
 - **Runs hooks,** set in `agent.hooks`: a command for any of the format's events, `turn_started`, `approval_needed`, `tool_started`, `turn_ended` and `turn_cancelled`, given the thread's status as JSON on its standard input, as Claude Code's hooks are. A hook that fails or runs too long is logged and left behind; it never holds the agent up.
 - **Opens a thread from a link:** `herdbell-editor://agent/thread/<id>` brings its window forward with that thread open. It's the status file's `open` action, which Tabherd uses for Go to window and Resume.
 - **Takes a prompt or a cancel from the command line:** `hbe agent send <thread id> <prompt>` and `hbe agent cancel <thread id>`, through the channel `hbe` already uses to talk to the running app. They're the status file's `send` and `cancel` actions, which Tabherd uses for Catch up and Stop.
@@ -67,7 +67,7 @@ The changes stay small and together, so each new Zed release takes them with lit
 A public repository, `herdbell/editor`, under GPL-3.0-or-later, as Zed's editor is. GitHub's standard runners are free for public repositories.
 
 ```
-upstream.json        the Zed release Herdbell Editor is built on, and its revision
+upstream.json        the Zed release Herdbell Editor is built on, and its own version
 patches/             branding, updates, agent
 script/              applies the patches, builds and packages
 .github/workflows/   the daily check, CI and releases
@@ -95,7 +95,7 @@ Taken (2026-12-04):
 
 4. **Name:** Herdbell Editor, with `hbe` for the command. Herdbell is the family: the format, and every bell that writes it, in the `herdbell` organization on GitHub. A first check found no US trademark for HERDBELL in software (classes 9 and 42) and nothing else of the name on GitHub or Homebrew, and no package in Homebrew, Debian, Arch, crates.io, PyPI or npm installs an `hbe` command.
 5. **Status files** go in Herdbell's shared folder, as the format says, rather than in the editor's own, so that one reader serves every bell.
-6. **Version numbers:** as in [Version numbers](#version-numbers).
+6. **Version numbers:** Zed's version and Herdbell Editor's own semantic version, as in [Version numbers](#version-numbers).
 
 Open:
 
