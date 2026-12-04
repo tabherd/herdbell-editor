@@ -986,10 +986,10 @@ index 7177719167..624fd0eb75 100644
          windows_resources::compile(false).expect("failed to compile Windows resources");
      }
 diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
-index 86d5f6d940..dd0013cc86 100644
+index 0cc0ca4860..8460aa5db8 100644
 --- a/crates/cli/src/main.rs
 +++ b/crates/cli/src/main.rs
-@@ -904,7 +904,9 @@ mod linux {
+@@ -905,7 +905,9 @@ mod linux {
                  } else {
                      format!("{} ", *release_channel::RELEASE_CHANNEL_NAME)
                  },
@@ -1000,7 +1000,7 @@ index 86d5f6d940..dd0013cc86 100644
                  match option_env!("ZED_COMMIT_SHA") {
                      Some(commit_sha) => format!(" {commit_sha} "),
                      None => "".to_string(),
-@@ -1182,7 +1184,9 @@ mod windows {
+@@ -1183,7 +1185,9 @@ mod windows {
                  } else {
                      format!("{} ", *release_channel::RELEASE_CHANNEL_NAME)
                  },
@@ -1011,7 +1011,7 @@ index 86d5f6d940..dd0013cc86 100644
                  match option_env!("ZED_COMMIT_SHA") {
                      Some(commit_sha) => format!(" {commit_sha} "),
                      None => "".to_string(),
-@@ -1352,7 +1356,7 @@ mod mac_os {
+@@ -1353,7 +1357,7 @@ mod mac_os {
              format!(
                  "{} {} – {}",
                  release_channel::branding::APP_NAME,
@@ -1316,10 +1316,10 @@ index ffa81f0970..1efc1bfd2f 100644
  WizardStyle=modern
  
 diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
-index f327fc4d93..59d99e6acd 100644
+index 11c17680df..e412c96c57 100644
 --- a/crates/zed/src/main.rs
 +++ b/crates/zed/src/main.rs
-@@ -328,8 +328,9 @@ fn main() {
+@@ -338,8 +338,9 @@ fn main() {
          .unwrap();
  
      log::info!(
@@ -1359,7 +1359,7 @@ index f622c0f3e3..03a55a54af 100644
                  .map(|sha| sha.full())
                  .filter(|commit| !commit.is_empty())
 diff --git a/script/bundle-windows.ps1 b/script/bundle-windows.ps1
-index 24bd387fba..62d1475ba4 100644
+index 81a28f6d93..5269460d04 100644
 --- a/script/bundle-windows.ps1
 +++ b/script/bundle-windows.ps1
 @@ -288,6 +288,11 @@ function BuildInstaller {

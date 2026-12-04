@@ -12,6 +12,8 @@ places that can't depend on release_channel say so where they repeat a name.
 - The name is Herdbell Editor and the command is hbe. The macOS bundle and
   Linux app ID is io.github.tabherd.HerdbellEditor, and the Windows ID is
   tabherd.HerdbellEditor.
+- The app's binary is herdbell-editor on every system, not zed, so nothing
+  that looks for Zed's program, such as Tabherd, takes it for Zed.
 - Links are herdbell-editor://, and herdbell-editor-cli:// for the command.
   They're turned into Zed's own form, so Zed's link handling serves them.
 - The folders are Herdbell Editor, or herdbell-editor in lowercase.
@@ -28,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  Cargo.lock                                    |  2 +
  assets/settings/default.json                  |  4 +-
  crates/cli/Cargo.toml                         |  2 +-
- crates/cli/src/main.rs                        | 63 ++++++++------
+ crates/cli/src/main.rs                        | 70 +++++++++------
  .../AppxManifest.xml                          | 28 +++---
  .../src/explorer_command_injector.rs          | 13 ++-
  crates/install_cli/src/install_cli_binary.rs  |  9 +-
@@ -40,22 +42,24 @@ Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
  crates/release_channel/src/lib.rs             | 27 +++---
  crates/util/src/util.rs                       |  7 +-
  .../src/windows_resources.rs                  | 13 +--
- crates/zed/Cargo.toml                         | 24 +++---
+ crates/zed/Cargo.toml                         | 28 +++---
  crates/zed/resources/windows/zed.iss          | 22 ++---
  crates/zed/resources/windows/zed.sh           |  4 +-
  crates/zed/resources/zed.desktop.in           |  2 +-
- crates/zed/src/main.rs                        | 12 +--
+ crates/zed/src/main.rs                        |  4 +-
  crates/zed/src/zed.rs                         | 14 ++-
  crates/zed/src/zed/app_menus.rs               | 17 +++-
- crates/zed/src/zed/mac_only_instance.rs       | 24 +++---
+ crates/zed/src/zed/mac_only_instance.rs       | 24 +++--
  crates/zed/src/zed/open_listener.rs           |  1 +
  crates/zed/src/zed/open_url_modal.rs          |  6 +-
  crates/zed/src/zed/windows_only_instance.rs   |  3 +-
- script/bundle-linux                           | 37 ++++----
- script/bundle-mac                             | 12 +--
- script/bundle-windows.ps1                     | 85 ++++++-------------
+ script/bundle-linux                           | 45 +++++-----
+ script/bundle-mac                             | 24 ++---
+ script/bundle-windows.ps1                     | 89 ++++++-------------
+ script/debug-cli                              |  2 +-
  script/lib/branding.env                       | 17 ++++
- 30 files changed, 305 insertions(+), 245 deletions(-)
+ script/zed-local                              |  4 +-
+ 32 files changed, 327 insertions(+), 256 deletions(-)
  create mode 100644 crates/release_channel/src/branding.rs
  create mode 100644 script/lib/branding.env
 
@@ -109,7 +113,7 @@ index 082c628e34..4d4190efaf 100644
      "dep:askpass",
      "dep:clap",
 diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
-index b986d5fed3..86d5f6d940 100644
+index b986d5fed3..0cc0ca4860 100644
 --- a/crates/cli/src/main.rs
 +++ b/crates/cli/src/main.rs
 @@ -31,7 +31,14 @@ use walkdir::WalkDir;
@@ -187,7 +191,7 @@ index b986d5fed3..86d5f6d940 100644
  
      let open_behavior = if args.new {
          cli::OpenBehavior::AlwaysNew
-@@ -870,10 +880,8 @@ mod linux {
+@@ -870,10 +880,9 @@ mod linux {
                  let cli = env::current_exe()?;
                  let dir = cli.parent().context("no parent path for cli")?;
  
@@ -195,12 +199,13 @@ index b986d5fed3..86d5f6d940 100644
 -                // ./zed is for the target directory in development builds.
 -                let possible_locations =
 -                    ["../libexec/zed-editor", "../lib/zed/zed-editor", "./zed"];
-+                // libexec is the standard, ./zed is for the target directory in development builds.
-+                let possible_locations = ["../libexec/herdbell-editor", "./zed"];
++                // libexec is the standard, ./herdbell-editor is for the target directory in
++                // development builds.
++                let possible_locations = ["../libexec/herdbell-editor", "./herdbell-editor"];
                  possible_locations
                      .iter()
                      .find_map(|p| dir.join(p).canonicalize().ok().filter(|path| path != &cli))
-@@ -889,7 +897,8 @@ mod linux {
+@@ -889,7 +898,8 @@ mod linux {
      impl InstalledApp for App {
          fn zed_version_string(&self) -> String {
              format!(
@@ -210,7 +215,7 @@ index b986d5fed3..86d5f6d940 100644
                  if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
                      "".to_string()
                  } else {
-@@ -1166,7 +1175,8 @@ mod windows {
+@@ -1166,7 +1176,8 @@ mod windows {
      impl InstalledApp for App {
          fn zed_version_string(&self) -> String {
              format!(
@@ -220,19 +225,20 @@ index b986d5fed3..86d5f6d940 100644
                  if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
                      "".to_string()
                  } else {
-@@ -1238,9 +1248,9 @@ mod windows {
+@@ -1238,9 +1249,9 @@ mod windows {
                  let cli = std::env::current_exe()?;
                  let dir = cli.parent().context("no parent path for cli")?;
  
 -                // ../Zed.exe is the standard, lib/zed is for MSYS2, ./zed.exe is for the target
-+                // ../herdbell-editor.exe is the standard, ./zed.exe is for the target
-                 // directory in development builds.
+-                // directory in development builds.
 -                let possible_locations = ["../Zed.exe", "../lib/zed/zed-editor.exe", "./zed.exe"];
-+                let possible_locations = ["../herdbell-editor.exe", "./zed.exe"];
++                // ../herdbell-editor.exe is the standard, ./herdbell-editor.exe is for the
++                // target directory in development builds.
++                let possible_locations = ["../herdbell-editor.exe", "./herdbell-editor.exe"];
                  possible_locations
                      .iter()
                      .find_map(|p| dir.join(p).canonicalize().ok().filter(|path| path != &cli))
-@@ -1339,7 +1349,12 @@ mod mac_os {
+@@ -1339,7 +1350,12 @@ mod mac_os {
  
      impl InstalledApp for Bundle {
          fn zed_version_string(&self) -> String {
@@ -246,6 +252,24 @@ index b986d5fed3..86d5f6d940 100644
          }
  
          fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+@@ -1416,7 +1432,7 @@ mod mac_os {
+             user_data_dir: Option<&str>,
+         ) -> io::Result<ExitStatus> {
+             let path = match self {
+-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/zed"),
++                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/herdbell-editor"),
+                 Bundle::LocalPath { executable, .. } => executable.clone(),
+             };
+ 
+@@ -1430,7 +1446,7 @@ mod mac_os {
+ 
+         fn path(&self) -> PathBuf {
+             match self {
+-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/zed"),
++                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/herdbell-editor"),
+                 Bundle::LocalPath { executable, .. } => executable.clone(),
+             }
+         }
 diff --git a/crates/explorer_command_injector/AppxManifest.xml b/crates/explorer_command_injector/AppxManifest.xml
 index adf563fbc0..c0e288e347 100644
 --- a/crates/explorer_command_injector/AppxManifest.xml
@@ -670,9 +694,27 @@ index 3cc5e5ef7a..7ad40aa50e 100644
      END
      BLOCK "VarFileInfo"
 diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
-index 06b0ff374b..8f58408e8c 100644
+index 06b0ff374b..c9640bb7c0 100644
 --- a/crates/zed/Cargo.toml
 +++ b/crates/zed/Cargo.toml
+@@ -5,7 +5,7 @@ name = "zed"
+ version = "1.31.0"
+ publish.workspace = true
+ license = "GPL-3.0-or-later"
+-default-run = "zed"
++default-run = "herdbell-editor"
+ 
+ [lints]
+ workspace = true
+@@ -54,7 +54,7 @@ visual-tests = [
+ ]
+ 
+ [[bin]]
+-name = "zed"
++name = "herdbell-editor"
+ path = "src/main.rs"
+ 
+ [[bin]]
 @@ -288,39 +288,39 @@ repl = { workspace = true, features = ["test-support"] }
  
  [package.metadata.bundle-dev]
@@ -809,27 +851,19 @@ index eaace153dd..5ebbe80d12 100644
  
  [Desktop Action NewWorkspace]
 diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
-index b9eb541d87..231652d3d2 100644
+index b9eb541d87..39c0a21589 100644
 --- a/crates/zed/src/main.rs
 +++ b/crates/zed/src/main.rs
-@@ -5,16 +5,6 @@ mod reliability;
- mod watcher_debug;
- mod zed;
- 
--// Ensure the binary name stays in sync with APP_NAME so that the paths used
--// at runtime (data dir, config dir, etc.) match what the binary is called.
--const _: () = assert!(
--    paths::APP_NAME_LOWERCASE
--        .as_bytes()
--        .eq_ignore_ascii_case(env!("CARGO_BIN_NAME").as_bytes()),
--    "paths::APP_NAME_LOWERCASE must match the binary name. \
+@@ -12,7 +12,7 @@ const _: () = assert!(
+         .as_bytes()
+         .eq_ignore_ascii_case(env!("CARGO_BIN_NAME").as_bytes()),
+     "paths::APP_NAME_LOWERCASE must match the binary name. \
 -     Forks: update APP_NAME in crates/paths/src/paths.rs when renaming the binary.",
--);
--
++     Update APP_NAME_LOWERCASE in crates/release_channel/src/branding.rs when renaming the binary.",
+ );
+ 
  use agent_ui::AgentPanel;
- use anyhow::{Context as _, Result};
- use clap::Parser;
-@@ -2286,6 +2276,8 @@ fn parse_url_arg(arg: &str, cx: &App) -> String {
+@@ -2286,6 +2286,8 @@ fn parse_url_arg(arg: &str, cx: &App) -> String {
              if arg.starts_with("file://")
                  || arg.starts_with("zed://")
                  || arg.starts_with("zed-cli://")
@@ -1020,7 +1054,7 @@ index a86f8a83c3..49ac348c9c 100644
      let request = {
          let (paths, urls) = split_paths_and_urls(&args.paths_or_urls);
 diff --git a/script/bundle-linux b/script/bundle-linux
-index 25dc889685..255d9f8853 100755
+index 25dc889685..042a72390e 100755
 --- a/script/bundle-linux
 +++ b/script/bundle-linux
 @@ -2,6 +2,7 @@
@@ -1031,6 +1065,33 @@ index 25dc889685..255d9f8853 100755
  
  # Function for displaying help info
  help_info() {
+@@ -126,7 +127,7 @@ if [[ ! "$lld_version" =~ LLD\ ([0-9]+)\. ]] || (( BASH_REMATCH[1] < 12 )); then
+ fi
+ 
+ # Build binary in release mode
+-cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package zed --bin zed -- -C linker="$CC" -C llvm-args=-addrsig -C link-arg=-fuse-ld=lld -C link-arg=--ld-path="$lld" -C link-arg=-Wl,--icf=safe
++cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package zed --bin "${APP_NAME_LOWERCASE}" -- -C linker="$CC" -C llvm-args=-addrsig -C link-arg=-fuse-ld=lld -C link-arg=--ld-path="$lld" -C link-arg=-Wl,--icf=safe
+ cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package cli
+ # Build remote_server in separate invocation to prevent feature unification from other crates
+ # from influencing dynamic libraries required by it.
+@@ -143,7 +144,7 @@ if ! "$skip_sentry"; then
+     for attempt in 1 2 3; do
+         echo "Attempting sentry upload (attempt $attempt/3)..."
+         if sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev \
+-            "${target_dir}/${target_triple}"/release/zed \
++            "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" \
+             "${target_dir}/${remote_server_triple}"/release/remote-server; then
+             echo "Sentry upload successful on attempt $attempt"
+             break
+@@ -162,7 +163,7 @@ fi
+ # is skipped.
+ # We use llvm-objcopy because GNU objcopy on older distros (e.g. Ubuntu 20.04)
+ # doesn't understand CREL sections produced by newer LLVM.
+-llvm-objcopy --only-keep-debug "${target_dir}/${target_triple}/release/zed" "${target_dir}/${target_triple}/release/zed.dbg"
++llvm-objcopy --only-keep-debug "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}.dbg"
+ llvm-objcopy --only-keep-debug "${target_dir}/${remote_server_triple}/release/remote-server" "${target_dir}/${remote_server_triple}/release/remote-server.dbg"
+ 
+ # Ensure that remote_server does not depend on libssl nor libcrypto, as we got rid of these deps.
 @@ -183,13 +184,13 @@ fi
  # into a temp directory.
  temp_dir=$(mktemp -d)
@@ -1043,11 +1104,20 @@ index 25dc889685..255d9f8853 100755
  mkdir -p "${zed_dir}/bin" "${zed_dir}/libexec"
 -llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/zed" "${zed_dir}/libexec/zed-editor"
 -llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/zed"
-+llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/zed" "${zed_dir}/libexec/${APP_NAME_LOWERCASE}"
++llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" "${zed_dir}/libexec/${APP_NAME_LOWERCASE}"
 +llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/${CLI_NAME}"
  llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote-server" "${temp_dir}/remote_server"
  
  # Libs
+@@ -200,7 +201,7 @@ llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/
+ # get dlopen'd are built against the system GLib, and resolving them against an
+ # older bundled copy fails with missing symbols.
+ find_libs() {
+-    ldd ${target_dir}/${target_triple}/release/zed |\
++    ldd "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" |\
+         cut -d' ' -f3 |\
+         grep -v '\<\(libc.so\|libgcc_s.so\|libm.so\|libpthread.so\|libdl.so\|libasound.so\)' |\
+         grep -v '\<\(libglib-2.0.so\|libgobject-2.0.so\|libgio-2.0.so\|libgmodule-2.0.so\|libpcre.so\|libpcre2-8.so\|libmount.so\|libblkid.so\|libselinux.so\|libffi.so\|libresolv.so\|libz.so\)'
 @@ -212,27 +213,27 @@ cp $(find_libs) "${zed_dir}/lib"
  
  # Icons
@@ -1104,7 +1174,7 @@ index 25dc889685..255d9f8853 100755
  
  gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"
 diff --git a/script/bundle-mac b/script/bundle-mac
-index 1eddc22775..77ae375158 100755
+index 1eddc22775..c7b961e7bd 100755
 --- a/script/bundle-mac
 +++ b/script/bundle-mac
 @@ -2,6 +2,7 @@
@@ -1115,7 +1185,16 @@ index 1eddc22775..77ae375158 100755
  
  build_flag="--release"
  zed_features=""
-@@ -233,9 +234,6 @@ function sign_app_binaries() {
+@@ -107,7 +108,7 @@ rustup target add $target_triple
+ 
+ echo "Compiling zed binaries"
+ if [[ "$target_dir" = "release" ]]; then
+-    cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin zed --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
++    cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin "${APP_NAME_LOWERCASE}" --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
+     cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple
+ else
+     cargo --config .cargo/bundle-config.toml build ${build_flag} ${zed_features} --package zed --package cli --target $target_triple
+@@ -233,15 +234,12 @@ function sign_app_binaries() {
      echo "Downloading git binary"
      download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
  
@@ -1125,6 +1204,13 @@ index 1eddc22775..77ae375158 100755
      if [[ $can_code_sign = true ]]; then
          echo "Code signing binaries"
          # sequence of codesign commands modeled after this example: https://developer.apple.com/forums/thread/701514
+         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/cli" -v
+         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/git" -v
+-        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/zed" -v
++        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/${APP_NAME_LOWERCASE}" -v
+         /usr/bin/codesign --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}" -v
+     else
+         echo "One or more of the following variables are missing: MACOS_CERTIFICATE, MACOS_CERTIFICATE_PASSWORD, APPLE_NOTARIZATION_KEY, APPLE_NOTARIZATION_KEY_ID, APPLE_NOTARIZATION_ISSUER_ID"
 @@ -283,7 +281,7 @@ function sign_app_binaries() {
      else
          dmg_target_directory="target/${target_triple}/${target_dir}"
@@ -1153,8 +1239,41 @@ index 1eddc22775..77ae375158 100755
          if [[ $can_code_sign = true ]]; then
              echo "Notarizing DMG with Apple"
              /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "$(pwd)/${dmg_file_path}" -v
+@@ -336,7 +330,7 @@ function extract_debug_symbols() {
+         return
+     fi
+     debug_symbols_extracted=true
+-    if ! dsymutil --flat "target/${target_triple}/${target_dir}/zed" 2> target/dsymutil.log; then
++    if ! dsymutil --flat "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}" 2> target/dsymutil.log; then
+         echo "dsymutil failed"
+         cat target/dsymutil.log
+         exit 1
+@@ -358,7 +352,7 @@ function upload_debug_symbols() {
+         for attempt in 1 2 3; do
+             echo "Sentry upload attempt $attempt..."
+             if sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev \
+-                "target/${target_triple}/${target_dir}/zed.dwarf" \
++                "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}.dwarf" \
+                 "target/${target_triple}/${target_dir}/remote-server.dwarf"; then
+                 break
+             else
+@@ -381,12 +375,12 @@ upload_debug_symbols
+ # also keep symbols recoverable when the sentry upload is skipped.
+ if [[ "$target_dir" == "release" && "$local_install" != true ]]; then
+     extract_debug_symbols
+-    strip -x "target/${target_triple}/${target_dir}/zed"
++    strip -x "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}"
+     strip -x "target/${target_triple}/${target_dir}/cli"
+     strip -x "target/${target_triple}/${target_dir}/remote-server"
+ fi
+ 
+-cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
++cp "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}" "${app_path}/Contents/MacOS/${APP_NAME_LOWERCASE}"
+ cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
+ sign_app_binaries
+ 
 diff --git a/script/bundle-windows.ps1 b/script/bundle-windows.ps1
-index c3e6a688ef..24bd387fba 100644
+index c3e6a688ef..81a28f6d93 100644
 --- a/script/bundle-windows.ps1
 +++ b/script/bundle-windows.ps1
 @@ -8,6 +8,13 @@ Param(
@@ -1171,15 +1290,27 @@ index c3e6a688ef..24bd387fba 100644
  # https://stackoverflow.com/questions/57949031/powershell-script-stops-if-program-fails-like-bash-set-o-errexit
  $ErrorActionPreference = 'Stop'
  $PSNativeCommandUseErrorActionPreference = $true
-@@ -117,7 +124,7 @@ function BuildZedAndItsFriends {
+@@ -115,9 +122,9 @@ function GenerateLicenses {
+ 
+ function BuildZedAndItsFriends {
      Write-Output "Building Zed and its friends, for channel: $channel"
-     # Build zed.exe, cli.exe and auto-update-helper.exe
+-    # Build zed.exe, cli.exe and auto-update-helper.exe
++    # Build herdbell-editor.exe, cli.exe and auto-update-helper.exe
      cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
 -    Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
-+    Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\$($Branding.APP_NAME_LOWERCASE).exe" -Force
++    Copy-Item -Path ".\$CargoOutDir\$($Branding.APP_NAME_LOWERCASE).exe" -Destination "$innoDir\$($Branding.APP_NAME_LOWERCASE).exe" -Force
      Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
      Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
      # Build explorer_command_injector.dll
+@@ -158,7 +165,7 @@ function BuildRemoteServer {
+ 
+ function ZipZedAndItsFriendsDebug {
+     $items = @(
+-        ".\$CargoOutDir\zed.pdb",
++        ".\$CargoOutDir\$($Branding.APP_NAME_LOWERCASE -replace '-', '_').pdb",
+         ".\$CargoOutDir\cli.pdb",
+         ".\$CargoOutDir\auto_update_helper.pdb",
+         ".\$CargoOutDir\explorer_command_injector.pdb",
 @@ -220,7 +227,7 @@ function SignZedAndItsFriends {
          return
      }
@@ -1287,6 +1418,15 @@ index c3e6a688ef..24bd387fba 100644
      }
  
      $defs = @()
+diff --git a/script/debug-cli b/script/debug-cli
+index 65017cd456..77575ead27 100755
+--- a/script/debug-cli
++++ b/script/debug-cli
+@@ -1,3 +1,3 @@
+ #!/usr/bin/env bash
+ 
+-cargo build -p zed && cargo run -p cli -- --foreground --zed=${CARGO_TARGET_DIR:-target}/debug/zed "$@"
++cargo build -p zed && cargo run -p cli -- --foreground --zed=${CARGO_TARGET_DIR:-target}/debug/herdbell-editor "$@"
 diff --git a/script/lib/branding.env b/script/lib/branding.env
 new file mode 100644
 index 0000000000..1bd71fd44e
@@ -1310,3 +1450,20 @@ index 0000000000..1bd71fd44e
 +# The package that adds "Open with Herdbell Editor" to Explorer, as named in
 +# crates/explorer_command_injector/AppxManifest.xml.
 +WINDOWS_APPX_FULL_NAME="tabherd.HerdbellEditor_1.0.0.0_neutral__516qeqthyc11e"
+diff --git a/script/zed-local b/script/zed-local
+index d07eb21cba..35291ccc8b 100755
+--- a/script/zed-local
++++ b/script/zed-local
+@@ -164,10 +164,10 @@ if (user) {
+ }
+ 
+ let buildArgs = ["build"];
+-let zedBinary = "target/debug/zed";
++let zedBinary = "target/debug/herdbell-editor";
+ if (isReleaseMode) {
+   buildArgs.push("--release");
+-  zedBinary = "target/release/zed";
++  zedBinary = "target/release/herdbell-editor";
+ }
+ 
+ try {

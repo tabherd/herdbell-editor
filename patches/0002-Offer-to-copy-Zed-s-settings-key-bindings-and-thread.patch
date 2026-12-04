@@ -8,21 +8,89 @@ Herdbell Editor keeps its own folders, so people would otherwise start again
 from nothing. On its first run beside Zed's folders, it offers to copy Zed's
 settings, key bindings and agent threads. The copy happens at the next start,
 before anything opens the files it replaces, so Herdbell Editor restarts to
-do it. Zed's files are only read, never written.
+do it.
+
+Zed's files are only read, never written. Its threads database is copied
+with VACUUM INTO through a read-only SQLite connection, which sqlez can now
+open, so the copy is a consistent snapshot even while Zed is writing to it.
 
 Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
 ---
+ crates/sqlez/src/connection.rs        |  45 ++++++++
  crates/zed/src/main.rs                |   2 +
  crates/zed/src/zed.rs                 |   1 +
- crates/zed/src/zed/import_from_zed.rs | 145 ++++++++++++++++++++++++++
- 3 files changed, 148 insertions(+)
+ crates/zed/src/zed/import_from_zed.rs | 157 ++++++++++++++++++++++++++
+ 4 files changed, 205 insertions(+)
  create mode 100644 crates/zed/src/zed/import_from_zed.rs
 
+diff --git a/crates/sqlez/src/connection.rs b/crates/sqlez/src/connection.rs
+index 3b860e92b7..bd1e58ec97 100644
+--- a/crates/sqlez/src/connection.rs
++++ b/crates/sqlez/src/connection.rs
+@@ -65,6 +65,12 @@ impl Connection {
+         Self::open(uri, true).unwrap_or_else(|_| Self::open_memory(Some(uri)))
+     }
+ 
++    /// Opens the database at uri for reading only. Nothing is written to it
++    /// through this connection, not even a checkpoint when it closes.
++    pub fn open_readonly(uri: &str) -> Result<Self> {
++        Self::open_with_flags(uri, true, SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_READONLY)
++    }
++
+     pub fn open_memory(uri: Option<&str>) -> Self {
+         if let Some(uri) = uri {
+             let in_memory_path = format!("file:{}?mode=memory&cache=shared", uri);
+@@ -409,6 +415,45 @@ mod test {
+         );
+     }
+ 
++    #[test]
++    fn readonly_connections_copy_without_writing() {
++        let dir = std::env::temp_dir().join(format!("sqlez-readonly-{}", std::process::id()));
++        if dir.exists() {
++            fs::remove_dir_all(&dir).unwrap();
++        }
++        fs::create_dir_all(&dir).unwrap();
++        let source_path = dir.join("source.db").to_string_lossy().into_owned();
++        let copy_path = dir.join("copy.db").to_string_lossy().into_owned();
++
++        let writer = Connection::open_file(&source_path);
++        writer.exec("CREATE TABLE threads (id TEXT);").unwrap()().unwrap();
++        writer
++            .exec_bound::<&str>("INSERT INTO threads (id) VALUES (?);")
++            .unwrap()("a")
++        .unwrap();
++        drop(writer);
++        let source_bytes = fs::read(&source_path).unwrap();
++
++        let reader = Connection::open_readonly(&source_path).unwrap();
++        assert!(
++            reader
++                .exec("INSERT INTO threads (id) VALUES ('b');")
++                .unwrap()()
++            .is_err()
++        );
++        reader.exec_bound::<&str>("VACUUM INTO ?;").unwrap()(&copy_path).unwrap();
++        drop(reader);
++        assert_eq!(fs::read(&source_path).unwrap(), source_bytes);
++
++        let copy = Connection::open_readonly(&copy_path).unwrap();
++        assert_eq!(
++            copy.select::<String>("SELECT id FROM threads;").unwrap()().unwrap(),
++            vec!["a".to_string()]
++        );
++        drop(copy);
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
+     #[test]
+     fn backup_works() {
+         let connection1 = Connection::open_memory(Some("backup_works"));
 diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
-index 231652d3d2..f327fc4d93 100644
+index 39c0a21589..11c17680df 100644
 --- a/crates/zed/src/main.rs
 +++ b/crates/zed/src/main.rs
-@@ -298,6 +298,7 @@ fn main() {
+@@ -308,6 +308,7 @@ fn main() {
          };
      }
      ztracing::init();
@@ -30,7 +98,7 @@ index 231652d3d2..f327fc4d93 100644
  
      #[cfg(unix)]
      util::increase_open_file_limit().log_err();
-@@ -659,6 +660,7 @@ fn main() {
+@@ -669,6 +670,7 @@ fn main() {
          auto_update::init(client.clone(), cx);
          dap_adapters::init(cx);
          auto_update_ui::init(cx);
@@ -51,16 +119,17 @@ index 93a712d208..f622c0f3e3 100644
  mod migrate;
 diff --git a/crates/zed/src/zed/import_from_zed.rs b/crates/zed/src/zed/import_from_zed.rs
 new file mode 100644
-index 0000000000..df5d88a81f
+index 0000000000..5ad9ec9d60
 --- /dev/null
 +++ b/crates/zed/src/zed/import_from_zed.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,157 @@
 +//! On Herdbell Editor's first run, offers to copy Zed's settings, key bindings
 +//! and agent threads into Herdbell Editor's own folders.
 +
 +use std::path::{Path, PathBuf};
 +
 +use anyhow::{Context as _, Result};
++use db::sqlez::connection::Connection;
 +use gpui::{App, AppContext as _};
 +use release_channel::branding::APP_NAME;
 +use util::ResultExt as _;
@@ -107,13 +176,10 @@ index 0000000000..df5d88a81f
 +        }
 +    }
 +    if let Some(zed_data_dir) = zed_folder(paths::data_dir()) {
-+        let threads_dir = paths::data_dir().join("threads");
-+        for name in ["threads.db", "threads.db-wal"] {
-+            files.push((
-+                zed_data_dir.join("threads").join(name),
-+                threads_dir.join(name),
-+            ));
-+        }
++        files.push((
++            zed_data_dir.join("threads").join("threads.db"),
++            paths::data_dir().join("threads").join("threads.db"),
++        ));
 +    }
 +    files.retain(|(from, _)| from.is_file());
 +    files
@@ -126,38 +192,52 @@ index 0000000000..df5d88a81f
 +        Ok(answer) if answer == COPY_ON_NEXT_START => {}
 +        _ => return,
 +    }
-+    let files = files_to_copy();
-+    let threads_dir = paths::data_dir().join("threads");
-+    if files
-+        .iter()
-+        .any(|(_, to)| *to == threads_dir.join("threads.db"))
-+    {
-+        // SQLite would apply a leftover log of Herdbell Editor's own threads to Zed's database.
-+        for name in ["threads.db-wal", "threads.db-shm"] {
-+            let path = threads_dir.join(name);
-+            if path.exists() {
-+                std::fs::remove_file(&path)
-+                    .with_context(|| format!("removing {}", path.display()))
-+                    .log_err();
-+            }
-+        }
-+    }
-+    for (from, to) in files {
-+        if let Some(folder) = to.parent() {
-+            std::fs::create_dir_all(folder)
-+                .with_context(|| format!("creating {}", folder.display()))
-+                .log_err();
-+        }
-+        match std::fs::copy(&from, &to) {
-+            Ok(_) => log::info!("copied {} to {}", from.display(), to.display()),
++    for (from, to) in files_to_copy() {
++        let copied = if to.extension().is_some_and(|extension| extension == "db") {
++            copy_database(&from, &to)
++        } else {
++            copy_file(&from, &to)
++        };
++        match copied {
++            Ok(()) => log::info!("copied {} to {}", from.display(), to.display()),
 +            Err(error) => log::error!(
-+                "failed to copy {} to {}: {error}",
++                "failed to copy {} to {}: {error:#}",
 +                from.display(),
 +                to.display()
 +            ),
 +        }
 +    }
 +    remember(ANSWERED).log_err();
++}
++
++fn copy_file(from: &Path, to: &Path) -> Result<()> {
++    if let Some(folder) = to.parent() {
++        std::fs::create_dir_all(folder)?;
++    }
++    std::fs::copy(from, to)?;
++    Ok(())
++}
++
++/// Copies a SQLite database as one consistent snapshot, even while Zed is
++/// writing to it, through a connection that only reads it.
++fn copy_database(from: &Path, to: &Path) -> Result<()> {
++    if let Some(folder) = to.parent() {
++        std::fs::create_dir_all(folder)?;
++    }
++    // VACUUM INTO writes only to a new file, and SQLite would apply a leftover
++    // log of Herdbell Editor's own database to the copy.
++    for suffix in ["", "-wal", "-shm", "-journal"] {
++        let mut path = to.as_os_str().to_owned();
++        path.push(suffix);
++        let path = PathBuf::from(path);
++        if path.exists() {
++            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
++        }
++    }
++    let source = Connection::open_readonly(&from.to_string_lossy())?;
++    let destination = to.to_string_lossy();
++    source.exec_bound::<&str>("VACUUM INTO ?")?(&destination)?;
++    Ok(())
 +}
 +
 +/// Offers to copy Zed's files, the first time Herdbell Editor runs beside them.
