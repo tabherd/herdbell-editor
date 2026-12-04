@@ -16,6 +16,7 @@ patches/             Herdbell Editor's changes, one patch per change, applied in
 script/upstream.js   says whether Zed has a newer release, and moves upstream.json to it
 script/apply.js      Zed at that release with the patches applied, in ./zed
 script/export.js     writes the patches from a clone of Zed where they're made
+assets/icon.png      the app icon's artwork, from which the patches' icon files are made
 ```
 
 ## Following Zed
