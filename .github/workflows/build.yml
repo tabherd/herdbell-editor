@@ -1,0 +1,263 @@
+name: Build
+
+# Builds Herdbell Editor's bundles with Zed's own bundle scripts, on GitHub's
+# standard runners, all three at once: the disk image for macOS on Apple
+# silicon, the archive for Linux x64 and the installer for Windows x64. Each is
+# kept as an artifact of the run for 7 days. It never makes a release.
+#
+# Nothing is signed yet. Without the signing secrets, Zed's script signs the
+# macOS app ad hoc, and Windows and Linux aren't signed. Zed's Sentry uploads,
+# nightly uploads, Slack and compliance steps are left out.
+#
+# Each job logs how long its main steps took and how much disk it used, in
+# the run's summary. Run it by hand from the Actions tab, or from another
+# workflow, with the ref to build.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The branch, tag or commit of Herdbell Editor to build. The caller's own by default.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  macos:
+    name: macOS (Apple silicon)
+    runs-on: macos-latest
+    # GitHub stops a job at 6 hours. The bundle step stops sooner, so that
+    # what was built is still cached for the next run.
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Apply the patches to Zed
+        run: |
+          node script/apply.js
+          echo "- Applying the patches: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Rust
+        working-directory: zed
+        run: |
+          # The toolchain Zed's rust-toolchain.toml names, as the default, so
+          # that every step uses it.
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+          rustc --version --verbose
+          echo "- Installing Rust: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zed
+          cache-on-failure: true
+      - name: Show the runner and its Xcode
+        run: |
+          # Runners of the same image differ a lot in speed. Zed's script
+          # needs the macOS 26 SDK, which macos-latest's Xcode has.
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+      - name: Disk use before
+        run: |
+          { echo '```'; df -h .; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bundle Zed
+        working-directory: zed
+        timeout-minutes: 320
+        run: |
+          ./script/bundle-mac aarch64-apple-darwin
+          echo "- Bundling: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Disk use after
+        if: always()
+        run: |
+          {
+            echo '```'
+            df -h .
+            du -sh zed/target 2>/dev/null || true
+            du -sh zed/target/* 2>/dev/null || true
+            ls -l zed/target/aarch64-apple-darwin/release/*.dmg 2>/dev/null || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdbell-editor-macos-aarch64
+          path: zed/target/aarch64-apple-darwin/release/*.dmg
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  linux:
+    name: Linux (x64)
+    # The oldest Ubuntu GitHub runs, so that the build works with as old a
+    # glibc as it can (2.35). Zed's own builds use Ubuntu 20.04.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 345
+    env:
+      CC: clang-18
+      CXX: clang++-18
+      LLD: /usr/bin/ld.lld-18
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo docker image prune --all --force
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Apply the patches to Zed
+        run: |
+          node script/apply.js
+          echo "- Applying the patches: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Zed's build dependencies
+        working-directory: zed
+        run: |
+          ./script/linux
+          # Zed builds with clang 18, which Ubuntu 22.04 doesn't have.
+          curl -fsSL https://apt.llvm.org/llvm.sh | sudo bash -s 18
+          sudo apt-get install -y llvm-18
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          echo "- Installing the build dependencies: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Rust
+        working-directory: zed
+        run: |
+          # The toolchain Zed's rust-toolchain.toml names, as the default, so
+          # that every step uses it.
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+          rustc --version --verbose
+          echo "- Installing Rust: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zed
+          cache-on-failure: true
+      - name: Download the WASI SDK
+        working-directory: zed
+        run: ./script/download-wasi-sdk
+      - name: Disk use before
+        run: |
+          { echo '```'; df -h .; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bundle Zed
+        working-directory: zed
+        timeout-minutes: 320
+        run: |
+          ./script/bundle-linux
+          echo "- Bundling: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Disk use after
+        if: always()
+        run: |
+          {
+            echo '```'
+            df -h .
+            du -sh zed/target 2>/dev/null || true
+            du -sh zed/target/* 2>/dev/null || true
+            ls -l zed/target/release/*.tar.gz 2>/dev/null || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdbell-editor-linux-x86_64
+          path: zed/target/release/*-linux-x86_64.tar.gz
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    # As Zed's own builds, with Visual Studio 2022 and Inno Setup. The
+    # checkout and target folder are on D:, which has far more room than C:.
+    runs-on: windows-2022
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Apply the patches to Zed
+        run: |
+          node script/apply.js
+          echo "- Applying the patches: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Rust
+        working-directory: zed
+        run: |
+          # The toolchain Zed's rust-toolchain.toml names, as the default, so
+          # that every step uses it.
+          rustup toolchain install
+          rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+          rustc --version --verbose
+          echo "- Installing Rust: $((SECONDS / 60)) min" >> "$GITHUB_STEP_SUMMARY"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: zed
+          cache-on-failure: true
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --yes --no-progress
+          }
+      - name: Point Zed's script at the runner's Visual Studio
+        shell: pwsh
+        run: |
+          # Zed's script starts the developer shell of Visual Studio 2022
+          # Community, which GitHub's runners don't have. A script in its
+          # place hands over to the Visual Studio they do have.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $tools = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools'
+          if (-not (Test-Path "$tools\Launch-VsDevShell.ps1")) {
+            New-Item -ItemType Directory -Force -Path $tools | Out-Null
+            Set-Content -Path "$tools\Launch-VsDevShell.ps1" -Value @"
+          param(`$Arch, `$HostArch)
+          & '$vs\Common7\Tools\Launch-VsDevShell.ps1' -Arch `$Arch -HostArch `$HostArch
+          "@
+          }
+          Get-Content "$tools\Launch-VsDevShell.ps1"
+      - name: Disk use before
+        run: |
+          { echo '```'; df -h; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bundle Zed
+        working-directory: zed
+        shell: pwsh
+        timeout-minutes: 320
+        run: |
+          $time = [Diagnostics.Stopwatch]::StartNew()
+          script/bundle-windows.ps1 -Architecture x86_64
+          "- Bundling: $([int]$time.Elapsed.TotalMinutes) min" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Disk use after
+        if: always()
+        run: |
+          {
+            echo '```'
+            df -h
+            du -sh zed/target 2>/dev/null || true
+            du -sh zed/target/* 2>/dev/null || true
+            ls -l zed/target/*.exe 2>/dev/null || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdbell-editor-windows-x86_64
+          path: zed/target/*-x86_64.exe
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

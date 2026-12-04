@@ -16,11 +16,16 @@ patches/             Herdbell Editor's changes, one patch per change, applied in
 script/upstream.js   says whether Zed has a newer release, and moves upstream.json to it
 script/apply.js      Zed at that release with the patches applied, in ./zed
 script/export.js     writes the patches from a clone of Zed where they're made
+assets/icon.png      the app icon's artwork, from which the patches' icon files are made
 ```
 
 ## Following Zed
 
 The **Follow Zed** workflow runs each day. When Zed publishes a new stable release, it applies Herdbell Editor's patches to it, and once they apply, moves `upstream.json` to it on `main`. If a patch doesn't apply, it opens an issue for that release and Herdbell Editor stays where it was until the patch is fixed. The **Patches** workflow checks that the patches apply on every push and pull request.
+
+## Building
+
+The **Build** workflow builds Herdbell Editor with Zed's own bundle scripts, on GitHub's standard runners: the disk image for macOS on Apple silicon, the archive for Linux x64 and the installer for Windows x64. Run it from the Actions tab. It keeps each as an artifact of the run for 7 days, and makes no release. Each takes under an hour and a half, and less once its cache is warm, though a slow macOS runner can take a few hours.
 
 ## Making a change
 
