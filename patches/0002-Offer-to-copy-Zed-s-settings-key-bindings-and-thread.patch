@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "T. Lee Adams" <479374+tleeadams@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:55:23 -0500
+Subject: [PATCH 2/3] Offer to copy Zed's settings, key bindings and threads on
+ first run
+
+Herdbell Editor keeps its own folders, so people would otherwise start again
+from nothing. On its first run beside Zed's folders, it offers to copy Zed's
+settings, key bindings and agent threads. The copy happens at the next start,
+before anything opens the files it replaces, so Herdbell Editor restarts to
+do it.
+
+Zed's files are only read, never written. Its threads database is copied
+with VACUUM INTO through a read-only SQLite connection, which sqlez can now
+open, so the copy is a consistent snapshot even while Zed is writing to it.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ crates/sqlez/src/connection.rs        |  45 ++++++++
+ crates/zed/src/main.rs                |   2 +
+ crates/zed/src/zed.rs                 |   1 +
+ crates/zed/src/zed/import_from_zed.rs | 157 ++++++++++++++++++++++++++
+ 4 files changed, 205 insertions(+)
+ create mode 100644 crates/zed/src/zed/import_from_zed.rs
+
+diff --git a/crates/sqlez/src/connection.rs b/crates/sqlez/src/connection.rs
+index 3b860e92b7..bd1e58ec97 100644
+--- a/crates/sqlez/src/connection.rs
++++ b/crates/sqlez/src/connection.rs
+@@ -65,6 +65,12 @@ impl Connection {
+         Self::open(uri, true).unwrap_or_else(|_| Self::open_memory(Some(uri)))
+     }
+ 
++    /// Opens the database at uri for reading only. Nothing is written to it
++    /// through this connection, not even a checkpoint when it closes.
++    pub fn open_readonly(uri: &str) -> Result<Self> {
++        Self::open_with_flags(uri, true, SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_READONLY)
++    }
++
+     pub fn open_memory(uri: Option<&str>) -> Self {
+         if let Some(uri) = uri {
+             let in_memory_path = format!("file:{}?mode=memory&cache=shared", uri);
+@@ -409,6 +415,45 @@ mod test {
+         );
+     }
+ 
++    #[test]
++    fn readonly_connections_copy_without_writing() {
++        let dir = std::env::temp_dir().join(format!("sqlez-readonly-{}", std::process::id()));
++        if dir.exists() {
++            fs::remove_dir_all(&dir).unwrap();
++        }
++        fs::create_dir_all(&dir).unwrap();
++        let source_path = dir.join("source.db").to_string_lossy().into_owned();
++        let copy_path = dir.join("copy.db").to_string_lossy().into_owned();
++
++        let writer = Connection::open_file(&source_path);
++        writer.exec("CREATE TABLE threads (id TEXT);").unwrap()().unwrap();
++        writer
++            .exec_bound::<&str>("INSERT INTO threads (id) VALUES (?);")
++            .unwrap()("a")
++        .unwrap();
++        drop(writer);
++        let source_bytes = fs::read(&source_path).unwrap();
++
++        let reader = Connection::open_readonly(&source_path).unwrap();
++        assert!(
++            reader
++                .exec("INSERT INTO threads (id) VALUES ('b');")
++                .unwrap()()
++            .is_err()
++        );
++        reader.exec_bound::<&str>("VACUUM INTO ?;").unwrap()(&copy_path).unwrap();
++        drop(reader);
++        assert_eq!(fs::read(&source_path).unwrap(), source_bytes);
++
++        let copy = Connection::open_readonly(&copy_path).unwrap();
++        assert_eq!(
++            copy.select::<String>("SELECT id FROM threads;").unwrap()().unwrap(),
++            vec!["a".to_string()]
++        );
++        drop(copy);
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
+     #[test]
+     fn backup_works() {
+         let connection1 = Connection::open_memory(Some("backup_works"));
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index 39c0a21589..11c17680df 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -308,6 +308,7 @@ fn main() {
+         };
+     }
+     ztracing::init();
++    zed::import_from_zed::copy_if_asked();
+ 
+     #[cfg(unix)]
+     util::increase_open_file_limit().log_err();
+@@ -669,6 +670,7 @@ fn main() {
+         auto_update::init(client.clone(), cx);
+         dap_adapters::init(cx);
+         auto_update_ui::init(cx);
++        zed::import_from_zed::init(cx);
+         reliability::init(client.clone(), app_state.workspace_store.clone(), cx);
+         extension_host::init(
+             extension_host_proxy.clone(),
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 93a712d208..f622c0f3e3 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1,5 +1,6 @@
+ mod app_menus;
+ pub mod edit_prediction_registry;
++pub mod import_from_zed;
+ #[cfg(target_os = "macos")]
+ pub(crate) mod mac_only_instance;
+ mod migrate;
+diff --git a/crates/zed/src/zed/import_from_zed.rs b/crates/zed/src/zed/import_from_zed.rs
+new file mode 100644
+index 0000000000..5ad9ec9d60
+--- /dev/null
++++ b/crates/zed/src/zed/import_from_zed.rs
+@@ -0,0 +1,157 @@
++//! On Herdbell Editor's first run, offers to copy Zed's settings, key bindings
++//! and agent threads into Herdbell Editor's own folders.
++
++use std::path::{Path, PathBuf};
++
++use anyhow::{Context as _, Result};
++use db::sqlez::connection::Connection;
++use gpui::{App, AppContext as _};
++use release_channel::branding::APP_NAME;
++use util::ResultExt as _;
++use workspace::notifications::{
++    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
++};
++
++/// What the person chose, kept in a file so that the copy can happen at the
++/// next start, before anything opens the files it replaces.
++const COPY_ON_NEXT_START: &str = "copy on next start";
++const ANSWERED: &str = "answered";
++
++fn answer_file() -> PathBuf {
++    paths::data_dir().join("import_from_zed")
++}
++
++fn remember(answer: &str) -> Result<()> {
++    std::fs::write(answer_file(), answer)
++        .with_context(|| format!("writing {}", answer_file().display()))
++}
++
++/// Zed's folder beside one of Herdbell Editor's, or `None` when Herdbell
++/// Editor's folders were chosen with `--user-data-dir`.
++fn zed_folder(folder: &Path) -> Option<PathBuf> {
++    let name = folder.file_name()?.to_str()?;
++    let zed_name = if name == paths::APP_NAME {
++        "Zed"
++    } else if name == paths::APP_NAME_LOWERCASE {
++        "zed"
++    } else {
++        return None;
++    };
++    Some(folder.with_file_name(zed_name))
++}
++
++/// Zed's files that exist, each with where it goes in Herdbell Editor's folders.
++fn files_to_copy() -> Vec<(PathBuf, PathBuf)> {
++    let mut files = Vec::new();
++    if let Some(zed_config_dir) = zed_folder(paths::config_dir()) {
++        for file in [paths::settings_file(), paths::keymap_file()] {
++            if let Some(name) = file.file_name() {
++                files.push((zed_config_dir.join(name), file.clone()));
++            }
++        }
++    }
++    if let Some(zed_data_dir) = zed_folder(paths::data_dir()) {
++        files.push((
++            zed_data_dir.join("threads").join("threads.db"),
++            paths::data_dir().join("threads").join("threads.db"),
++        ));
++    }
++    files.retain(|(from, _)| from.is_file());
++    files
++}
++
++/// Copies Zed's files if the person asked for them on the last run. Zed's
++/// files are only read, never written.
++pub fn copy_if_asked() {
++    match std::fs::read_to_string(answer_file()) {
++        Ok(answer) if answer == COPY_ON_NEXT_START => {}
++        _ => return,
++    }
++    for (from, to) in files_to_copy() {
++        let copied = if to.extension().is_some_and(|extension| extension == "db") {
++            copy_database(&from, &to)
++        } else {
++            copy_file(&from, &to)
++        };
++        match copied {
++            Ok(()) => log::info!("copied {} to {}", from.display(), to.display()),
++            Err(error) => log::error!(
++                "failed to copy {} to {}: {error:#}",
++                from.display(),
++                to.display()
++            ),
++        }
++    }
++    remember(ANSWERED).log_err();
++}
++
++fn copy_file(from: &Path, to: &Path) -> Result<()> {
++    if let Some(folder) = to.parent() {
++        std::fs::create_dir_all(folder)?;
++    }
++    std::fs::copy(from, to)?;
++    Ok(())
++}
++
++/// Copies a SQLite database as one consistent snapshot, even while Zed is
++/// writing to it, through a connection that only reads it.
++fn copy_database(from: &Path, to: &Path) -> Result<()> {
++    if let Some(folder) = to.parent() {
++        std::fs::create_dir_all(folder)?;
++    }
++    // VACUUM INTO writes only to a new file, and SQLite would apply a leftover
++    // log of Herdbell Editor's own database to the copy.
++    for suffix in ["", "-wal", "-shm", "-journal"] {
++        let mut path = to.as_os_str().to_owned();
++        path.push(suffix);
++        let path = PathBuf::from(path);
++        if path.exists() {
++            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
++        }
++    }
++    let source = Connection::open_readonly(&from.to_string_lossy())?;
++    let destination = to.to_string_lossy();
++    source.exec_bound::<&str>("VACUUM INTO ?")?(&destination)?;
++    Ok(())
++}
++
++/// Offers to copy Zed's files, the first time Herdbell Editor runs beside them.
++pub fn init(cx: &mut App) {
++    cx.spawn(async move |cx| {
++        let should_offer = cx
++            .background_spawn(async { !answer_file().exists() && !files_to_copy().is_empty() })
++            .await;
++        if should_offer {
++            cx.update(show_offer);
++        }
++    })
++    .detach();
++}
++
++fn show_offer(cx: &mut App) {
++    struct ImportFromZed;
++
++    show_app_notification(NotificationId::unique::<ImportFromZed>(), cx, |cx| {
++        cx.new(|cx| {
++            MessageNotification::new(
++                format!(
++                    "{APP_NAME} can copy your Zed settings, key bindings and agent threads, \
++                     then restart. Zed's own files stay as they are."
++                ),
++                cx,
++            )
++            .with_title("Copy from Zed?")
++            .primary_message("Copy and Restart")
++            .primary_on_click(|_window, cx| {
++                if remember(COPY_ON_NEXT_START).log_err().is_some() {
++                    cx.restart();
++                }
++            })
++            .secondary_message("Don't Copy")
++            .secondary_on_click(|_window, _cx| {
++                remember(ANSWERED).log_err();
++            })
++            .show_suppress_button(false)
++        })
++    });
++}

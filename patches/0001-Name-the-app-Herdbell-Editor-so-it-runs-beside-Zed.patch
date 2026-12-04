@@ -1,0 +1,1469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "T. Lee Adams" <479374+tleeadams@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 11:52:15 -0500
+Subject: [PATCH 1/3] Name the app Herdbell Editor, so it runs beside Zed
+
+Herdbell Editor installs and runs beside Zed, so it needs its own name,
+identifiers, links, folders and installers. A branding module in
+release_channel holds the names for the code, and script/lib/branding.env
+holds them for the bundle scripts, so a name is changed in one place. The few
+places that can't depend on release_channel say so where they repeat a name.
+
+- The name is Herdbell Editor and the command is hbe. The macOS bundle and
+  Linux app ID is io.github.tabherd.HerdbellEditor, and the Windows ID is
+  tabherd.HerdbellEditor.
+- The app's binary is herdbell-editor on every system, not zed, so nothing
+  that looks for Zed's program, such as Tabherd, takes it for Zed.
+- Links are herdbell-editor://, and herdbell-editor-cli:// for the command.
+  They're turned into Zed's own form, so Zed's link handling serves them.
+- The folders are Herdbell Editor, or herdbell-editor in lowercase.
+- It has its own installer GUID, Explorer command, single-instance port on
+  macOS, and Windows lock and pipe names.
+- About says it's built from Zed, by Zed Industries, under the GPL.
+- Telemetry is off by default.
+- The installers no longer show Zed's terms of service, the macOS bundle no
+  longer carries Zed's provisioning profile, and hbe has no --uninstall,
+  whose bundled script removes Zed.
+
+Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>
+---
+ Cargo.lock                                    |  2 +
+ assets/settings/default.json                  |  4 +-
+ crates/cli/Cargo.toml                         |  2 +-
+ crates/cli/src/main.rs                        | 70 +++++++++------
+ .../AppxManifest.xml                          | 28 +++---
+ .../src/explorer_command_injector.rs          | 13 ++-
+ crates/install_cli/src/install_cli_binary.rs  |  9 +-
+ crates/install_cli/src/register_zed_scheme.rs |  4 +-
+ crates/paths/Cargo.toml                       |  1 +
+ crates/paths/src/paths.rs                     | 31 +------
+ crates/release_channel/Cargo.toml             |  1 +
+ crates/release_channel/src/branding.rs        | 65 ++++++++++++++
+ crates/release_channel/src/lib.rs             | 27 +++---
+ crates/util/src/util.rs                       |  7 +-
+ .../src/windows_resources.rs                  | 13 +--
+ crates/zed/Cargo.toml                         | 28 +++---
+ crates/zed/resources/windows/zed.iss          | 22 ++---
+ crates/zed/resources/windows/zed.sh           |  4 +-
+ crates/zed/resources/zed.desktop.in           |  2 +-
+ crates/zed/src/main.rs                        |  4 +-
+ crates/zed/src/zed.rs                         | 14 ++-
+ crates/zed/src/zed/app_menus.rs               | 17 +++-
+ crates/zed/src/zed/mac_only_instance.rs       | 24 +++--
+ crates/zed/src/zed/open_listener.rs           |  1 +
+ crates/zed/src/zed/open_url_modal.rs          |  6 +-
+ crates/zed/src/zed/windows_only_instance.rs   |  3 +-
+ script/bundle-linux                           | 45 +++++-----
+ script/bundle-mac                             | 24 ++---
+ script/bundle-windows.ps1                     | 89 ++++++-------------
+ script/debug-cli                              |  2 +-
+ script/lib/branding.env                       | 17 ++++
+ script/zed-local                              |  4 +-
+ 32 files changed, 327 insertions(+), 256 deletions(-)
+ create mode 100644 crates/release_channel/src/branding.rs
+ create mode 100644 script/lib/branding.env
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 2da8b67677..24cbc52a75 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -12814,6 +12814,7 @@ dependencies = [
+  "const_format",
+  "dirs",
+  "ignore",
++ "release_channel",
+  "util",
+ ]
+ 
+@@ -15242,6 +15243,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+ name = "release_channel"
+ version = "0.1.0"
+ dependencies = [
++ "const_format",
+  "gpui",
+  "semver",
+ ]
+diff --git a/assets/settings/default.json b/assets/settings/default.json
+index 42e347291d..ea12f33241 100644
+--- a/assets/settings/default.json
++++ b/assets/settings/default.json
+@@ -1734,9 +1734,9 @@
+   // Control what info is collected by Zed.
+   "telemetry": {
+     // Send debug info like crash reports.
+-    "diagnostics": true,
++    "diagnostics": false,
+     // Send anonymized usage data like what languages you're using Zed with.
+-    "metrics": true,
++    "metrics": false,
+     // Allow sending requests to Anthropic models that cannot be offered with
+     // Zero Data Retention
+     "anthropic_retention": false,
+diff --git a/crates/cli/Cargo.toml b/crates/cli/Cargo.toml
+index 082c628e34..4d4190efaf 100644
+--- a/crates/cli/Cargo.toml
++++ b/crates/cli/Cargo.toml
+@@ -19,7 +19,7 @@ required-features = ["cli"]
+ 
+ [features]
+ no-bundled-uninstall = ["cli"]
+-default = ["cli"]
++default = ["cli", "no-bundled-uninstall"]
+ cli = [
+     "dep:askpass",
+     "dep:clap",
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index b986d5fed3..0cc0ca4860 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -31,7 +31,14 @@ use walkdir::WalkDir;
+ 
+ use std::io::IsTerminal;
+ 
+-const URL_PREFIX: [&'static str; 5] = ["zed://", "http://", "https://", "file://", "ssh://"];
++const URL_PREFIX: [&'static str; 6] = [
++    "zed://",
++    release_channel::branding::URL_PREFIX,
++    "http://",
++    "https://",
++    "file://",
++    "ssh://",
++];
+ 
+ struct Detect;
+ 
+@@ -48,21 +55,21 @@ trait InstalledApp {
+ 
+ #[derive(Parser, Debug)]
+ #[command(
+-    name = "zed",
++    name = "hbe",
+     disable_version_flag = true,
+-    before_help = "The Zed CLI binary.
+-This CLI is a separate binary that invokes Zed.
++    before_help = "The Herdbell Editor CLI binary.
++This CLI is a separate binary that invokes Herdbell Editor.
+ 
+ Examples:
+-    `zed`
+-          Simply opens Zed
+-    `zed --foreground`
++    `hbe`
++          Simply opens Herdbell Editor
++    `hbe --foreground`
+           Runs in foreground (shows all logs)
+-    `zed path-to-your-project`
+-          Open your project in Zed
+-    `zed -n path-to-file `
++    `hbe path-to-your-project`
++          Open your project in Herdbell Editor
++    `hbe -n path-to-file `
+           Open file/folder in a new window",
+-    after_help = "To read from stdin, append '-', e.g. 'ps axf | zed -'"
++    after_help = "To read from stdin, append '-', e.g. 'ps axf | hbe -'"
+ )]
+ struct Args {
+     /// Wait for all of the given paths to be opened/closed before exiting.
+@@ -87,11 +94,14 @@ struct Args {
+     classic: bool,
+     /// Sets a custom directory for all user data (e.g., database, extensions, logs).
+     /// This overrides the default platform-specific data directory location:
+-    #[cfg_attr(target_os = "macos", doc = "`~/Library/Application Support/Zed`.")]
+-    #[cfg_attr(target_os = "windows", doc = "`%LOCALAPPDATA%\\Zed`.")]
++    #[cfg_attr(
++        target_os = "macos",
++        doc = "`~/Library/Application Support/Herdbell Editor`."
++    )]
++    #[cfg_attr(target_os = "windows", doc = "`%LOCALAPPDATA%\\Herdbell Editor`.")]
+     #[cfg_attr(
+         not(any(target_os = "windows", target_os = "macos")),
+-        doc = "`$XDG_DATA_HOME/zed`."
++        doc = "`$XDG_DATA_HOME/herdbell-editor`."
+     )]
+     #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+     user_data_dir: Option<String>,
+@@ -543,7 +553,7 @@ fn run() -> Result<()> {
+ 
+     let (server, server_name) =
+         IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
+-    let url = format!("zed-cli://{server_name}");
++    let url = format!("{}{server_name}", release_channel::branding::CLI_URL_PREFIX);
+ 
+     let open_behavior = if args.new {
+         cli::OpenBehavior::AlwaysNew
+@@ -870,10 +880,9 @@ mod linux {
+                 let cli = env::current_exe()?;
+                 let dir = cli.parent().context("no parent path for cli")?;
+ 
+-                // libexec is the standard, lib/zed is for Arch (and other non-libexec distros),
+-                // ./zed is for the target directory in development builds.
+-                let possible_locations =
+-                    ["../libexec/zed-editor", "../lib/zed/zed-editor", "./zed"];
++                // libexec is the standard, ./herdbell-editor is for the target directory in
++                // development builds.
++                let possible_locations = ["../libexec/herdbell-editor", "./herdbell-editor"];
+                 possible_locations
+                     .iter()
+                     .find_map(|p| dir.join(p).canonicalize().ok().filter(|path| path != &cli))
+@@ -889,7 +898,8 @@ mod linux {
+     impl InstalledApp for App {
+         fn zed_version_string(&self) -> String {
+             format!(
+-                "Zed {}{}{} – {}",
++                "{} {}{}{} – {}",
++                release_channel::branding::APP_NAME,
+                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
+                     "".to_string()
+                 } else {
+@@ -1166,7 +1176,8 @@ mod windows {
+     impl InstalledApp for App {
+         fn zed_version_string(&self) -> String {
+             format!(
+-                "Zed {}{}{} – {}",
++                "{} {}{}{} – {}",
++                release_channel::branding::APP_NAME,
+                 if *release_channel::RELEASE_CHANNEL_NAME == "stable" {
+                     "".to_string()
+                 } else {
+@@ -1238,9 +1249,9 @@ mod windows {
+                 let cli = std::env::current_exe()?;
+                 let dir = cli.parent().context("no parent path for cli")?;
+ 
+-                // ../Zed.exe is the standard, lib/zed is for MSYS2, ./zed.exe is for the target
+-                // directory in development builds.
+-                let possible_locations = ["../Zed.exe", "../lib/zed/zed-editor.exe", "./zed.exe"];
++                // ../herdbell-editor.exe is the standard, ./herdbell-editor.exe is for the
++                // target directory in development builds.
++                let possible_locations = ["../herdbell-editor.exe", "./herdbell-editor.exe"];
+                 possible_locations
+                     .iter()
+                     .find_map(|p| dir.join(p).canonicalize().ok().filter(|path| path != &cli))
+@@ -1339,7 +1350,12 @@ mod mac_os {
+ 
+     impl InstalledApp for Bundle {
+         fn zed_version_string(&self) -> String {
+-            format!("Zed {} – {}", self.version(), self.path().display(),)
++            format!(
++                "{} {} – {}",
++                release_channel::branding::APP_NAME,
++                self.version(),
++                self.path().display(),
++            )
+         }
+ 
+         fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+@@ -1416,7 +1432,7 @@ mod mac_os {
+             user_data_dir: Option<&str>,
+         ) -> io::Result<ExitStatus> {
+             let path = match self {
+-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/zed"),
++                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/herdbell-editor"),
+                 Bundle::LocalPath { executable, .. } => executable.clone(),
+             };
+ 
+@@ -1430,7 +1446,7 @@ mod mac_os {
+ 
+         fn path(&self) -> PathBuf {
+             match self {
+-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/zed"),
++                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/herdbell-editor"),
+                 Bundle::LocalPath { executable, .. } => executable.clone(),
+             }
+         }
+diff --git a/crates/explorer_command_injector/AppxManifest.xml b/crates/explorer_command_injector/AppxManifest.xml
+index adf563fbc0..c0e288e347 100644
+--- a/crates/explorer_command_injector/AppxManifest.xml
++++ b/crates/explorer_command_injector/AppxManifest.xml
+@@ -12,15 +12,15 @@
+   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+   IgnorableNamespaces="uap uap2 uap3 rescap desktop desktop4 desktop5 desktop6 uap10 com">
+-  <!-- TODO: Use Zed's signature here. -->
++  <!-- The publisher has to match the subject of the certificate that signs the package. -->
+   <Identity
+-    Name="ZedIndustries.Zed"
+-    Publisher="CN=Zed Industries Inc, O=Zed Industries Inc, L=Denver, S=Colorado, C=US"
++    Name="tabherd.HerdbellEditor"
++    Publisher="CN=Tabherd"
+     Version="1.0.0.0" />
+   <Properties>
+-    <DisplayName>Zed</DisplayName>
++    <DisplayName>Herdbell Editor</DisplayName>
+ 
+-    <PublisherDisplayName>Zed Industries</PublisherDisplayName>
++    <PublisherDisplayName>Tabherd</PublisherDisplayName>
+     <!-- TODO: Use actual icon here. -->
+     <Logo>resources\logo_150x150.png</Logo>
+     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+@@ -39,15 +39,15 @@
+     <rescap:Capability Name="unvirtualizedResources"/>
+   </Capabilities>
+   <Applications>
+-    <Application Id="Zed"
+-      Executable="Zed.exe"
++    <Application Id="HerdbellEditor"
++      Executable="herdbell-editor.exe"
+       uap10:TrustLevel="mediumIL"
+       uap10:RuntimeBehavior="win32App">
+     <!-- TODO: Use actual icon here. -->
+       <uap:VisualElements
+         AppListEntry="none"
+-        DisplayName="Zed"
+-        Description="Zed explorer command injector"
++        DisplayName="Herdbell Editor"
++        Description="Herdbell Editor explorer command injector"
+         BackgroundColor="transparent"
+         Square150x150Logo="resources\logo_150x150.png"
+         Square44x44Logo="resources\logo_70x70.png">
+@@ -56,20 +56,20 @@
+         <desktop4:Extension Category="windows.fileExplorerContextMenus">
+           <desktop4:FileExplorerContextMenus>
+             <desktop5:ItemType Type="Directory">
+-              <desktop5:Verb Id="OpenWithZed" Clsid="6a1f6b13-3b82-48a1-9e06-7bb0a6d0bffd" />
++              <desktop5:Verb Id="OpenWithHerdbellEditor" Clsid="58fe947f-4fd3-42a9-ad85-e3aae67ef939" />
+             </desktop5:ItemType>
+             <desktop5:ItemType Type="Directory\Background">
+-              <desktop5:Verb Id="OpenWithZed" Clsid="6a1f6b13-3b82-48a1-9e06-7bb0a6d0bffd" />
++              <desktop5:Verb Id="OpenWithHerdbellEditor" Clsid="58fe947f-4fd3-42a9-ad85-e3aae67ef939" />
+             </desktop5:ItemType>
+             <desktop5:ItemType Type="*">
+-              <desktop5:Verb Id="OpenWithZed" Clsid="6a1f6b13-3b82-48a1-9e06-7bb0a6d0bffd" />
++              <desktop5:Verb Id="OpenWithHerdbellEditor" Clsid="58fe947f-4fd3-42a9-ad85-e3aae67ef939" />
+             </desktop5:ItemType>
+           </desktop4:FileExplorerContextMenus>
+         </desktop4:Extension>
+         <com:Extension Category="windows.comServer">
+           <com:ComServer>
+-            <com:SurrogateServer DisplayName="Zed">
+-              <com:Class Id="6a1f6b13-3b82-48a1-9e06-7bb0a6d0bffd" Path="zed_explorer_command_injector.dll" ThreadingModel="STA"/>
++            <com:SurrogateServer DisplayName="Herdbell Editor">
++              <com:Class Id="58fe947f-4fd3-42a9-ad85-e3aae67ef939" Path="zed_explorer_command_injector.dll" ThreadingModel="STA"/>
+             </com:SurrogateServer>
+           </com:ComServer>
+         </com:Extension>
+diff --git a/crates/explorer_command_injector/src/explorer_command_injector.rs b/crates/explorer_command_injector/src/explorer_command_injector.rs
+index e4f89130f9..5ee4da7b6a 100644
+--- a/crates/explorer_command_injector/src/explorer_command_injector.rs
++++ b/crates/explorer_command_injector/src/explorer_command_injector.rs
+@@ -44,7 +44,7 @@ struct ExplorerCommandInjector;
+ impl IExplorerCommand_Impl for ExplorerCommandInjector_Impl {
+     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<windows_core::PWSTR> {
+         let command_description =
+-            retrieve_command_description().unwrap_or(HSTRING::from("Open with Zed"));
++            retrieve_command_description().unwrap_or(HSTRING::from("Open with Herdbell Editor"));
+         unsafe { SHStrDupW(&command_description) }
+     }
+ 
+@@ -128,7 +128,7 @@ impl IClassFactory_Impl for ExplorerCommandInjectorFactory_Impl {
+ }
+ 
+ const MODULE_ID: GUID = cfg_select! {
+-    feature = "stable" => { GUID::from_u128(0x6a1f6b13_3b82_48a1_9e06_7bb0a6d0bffd) },
++    feature = "stable" => { GUID::from_u128(0x58fe947f_4fd3_42a9_ad85_e3aae67ef939) },
+     feature = "preview" => { GUID::from_u128(0xaf8e85ea_fb20_4db2_93cf_56513c1ec697) },
+     feature = "nightly" => { GUID::from_u128(0x266f2cfe_1653_42af_b55c_fe3590c83871) },
+     _ => { GUID::from_u128(0x685f4d49_6718_4c55_b271_ebb5c6a48d6f) },
+@@ -174,13 +174,18 @@ fn get_zed_install_folder() -> Option<PathBuf> {
+ 
+ #[inline]
+ fn get_zed_exe_path() -> Option<String> {
+-    get_zed_install_folder().map(|path| path.join("Zed.exe").to_string_lossy().into_owned())
++    // The names here are release_channel's branding ones, which this library can't depend on.
++    get_zed_install_folder().map(|path| {
++        path.join("herdbell-editor.exe")
++            .to_string_lossy()
++            .into_owned()
++    })
+ }
+ 
+ #[inline]
+ fn retrieve_command_description() -> Result<HSTRING> {
+     const REG_PATH: &str = cfg_select! {
+-        feature = "stable" => { r#"Software\Classes\ZedContextMenu"# },
++        feature = "stable" => { r#"Software\Classes\HerdbellEditorContextMenu"# },
+         feature = "preview" => { r#"Software\Classes\ZedPreviewContextMenu"# },
+         feature = "nightly" => { r#"Software\Classes\ZedNightlyContextMenu"# },
+         _ => { r#"Software\Classes\ZedDevContextMenu"# },
+diff --git a/crates/install_cli/src/install_cli_binary.rs b/crates/install_cli/src/install_cli_binary.rs
+index a88816ace1..52524b7ce0 100644
+--- a/crates/install_cli/src/install_cli_binary.rs
++++ b/crates/install_cli/src/install_cli_binary.rs
+@@ -1,7 +1,7 @@
+ use super::register_zed_scheme;
+ use anyhow::Result;
+ use gpui::{AppContext as _, AsyncApp, Context, PromptLevel, Window, actions};
+-use release_channel::ReleaseChannel;
++use release_channel::{ReleaseChannel, branding::CLI_NAME};
+ use std::ops::Deref;
+ use std::path::{Path, PathBuf};
+ use util::ResultExt;
+@@ -25,7 +25,8 @@ const CANT_INSTALL_DOCS_URL: &str = "https://zed.dev/docs/macos#cant-install-cli
+ /// commonly because the user is not an admin.
+ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
+     let cli_path = cx.update(|cx| cx.path_for_auxiliary_executable("cli"))?;
+-    let link_path = Path::new("/usr/local/bin/zed");
++    let link_path = Path::new("/usr/local/bin").join(CLI_NAME);
++    let link_path = link_path.as_path();
+     let bin_dir_path = link_path.parent().unwrap();
+ 
+     // Don't re-create symlink if it points to the same CLI binary.
+@@ -108,7 +109,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
+                         |cx| {
+                             cx.new(|cx| {
+                                 MessageNotification::new(
+-                                    "You can add `zed` to your PATH manually.",
++                                    format!("You can add `{CLI_NAME}` to your PATH manually."),
+                                     cx,
+                                 )
+                                 .with_title("Couldn't install the Zed CLI")
+@@ -129,7 +130,7 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
+                 Toast::new(
+                     NotificationId::unique::<InstalledZedCli>(),
+                     format!(
+-                        "Installed `zed` to {}. You can launch {} from your terminal.",
++                        "Installed `{CLI_NAME}` to {}. You can launch {} from your terminal.",
+                         path.to_string_lossy(),
+                         ReleaseChannel::global(cx).display_name()
+                     ),
+diff --git a/crates/install_cli/src/register_zed_scheme.rs b/crates/install_cli/src/register_zed_scheme.rs
+index 048b2dd50a..7a98049860 100644
+--- a/crates/install_cli/src/register_zed_scheme.rs
++++ b/crates/install_cli/src/register_zed_scheme.rs
+@@ -1,5 +1,5 @@
+-use client::ZED_URL_SCHEME;
+ use gpui::{AsyncApp, actions};
++use release_channel::branding::URL_SCHEME;
+ 
+ actions!(
+     cli,
+@@ -10,5 +10,5 @@ actions!(
+ );
+ 
+ pub async fn register_zed_scheme(cx: &AsyncApp) -> anyhow::Result<()> {
+-    cx.update(|cx| cx.register_url_scheme(ZED_URL_SCHEME)).await
++    cx.update(|cx| cx.register_url_scheme(URL_SCHEME)).await
+ }
+diff --git a/crates/paths/Cargo.toml b/crates/paths/Cargo.toml
+index aed676abfe..77e5246b76 100644
+--- a/crates/paths/Cargo.toml
++++ b/crates/paths/Cargo.toml
+@@ -19,4 +19,5 @@ doctest = false
+ const_format.workspace = true
+ dirs.workspace = true
+ ignore.workspace = true
++release_channel.workspace = true
+ util.workspace = true
+diff --git a/crates/paths/src/paths.rs b/crates/paths/src/paths.rs
+index 0829caa765..8f037d9897 100644
+--- a/crates/paths/src/paths.rs
++++ b/crates/paths/src/paths.rs
+@@ -13,38 +13,11 @@ pub const EDITORCONFIG_NAME: &str = ".editorconfig";
+ 
+ /// The application name, used to derive platform-specific data, config, cache,
+ /// and state directory paths.
+-///
+-/// Forks should change this to avoid colliding with Zed's user data.
+-pub const APP_NAME: &str = "Zed";
++pub const APP_NAME: &str = release_channel::branding::APP_NAME;
+ 
+ /// Lowercased form of [`APP_NAME`], for use in XDG-style paths on
+ /// Linux/FreeBSD and the macOS `~/.config` fallback.
+-pub const APP_NAME_LOWERCASE: &str = {
+-    assert!(!APP_NAME.is_empty(), "APP_NAME must not be empty");
+-    assert!(APP_NAME.as_bytes().is_ascii(), "APP_NAME must be ASCII");
+-    const BYTES: [u8; APP_NAME.len()] = {
+-        let mut bytes = [0u8; APP_NAME.len()];
+-        let mut i = 0;
+-        while i < APP_NAME.len() {
+-            assert!(
+-                APP_NAME.as_bytes()[i] != b'/' && APP_NAME.as_bytes()[i] != b'\\',
+-                "APP_NAME must not contain path separators",
+-            );
+-            assert!(
+-                APP_NAME.as_bytes()[i] >= 0x20,
+-                "APP_NAME must not contain control characters"
+-            );
+-            bytes[i] = APP_NAME.as_bytes()[i];
+-            i += 1;
+-        }
+-        bytes.make_ascii_lowercase();
+-        bytes
+-    };
+-    match std::str::from_utf8(&BYTES) {
+-        Ok(s) => s,
+-        Err(_) => unreachable!(),
+-    }
+-};
++pub const APP_NAME_LOWERCASE: &str = release_channel::branding::APP_NAME_LOWERCASE;
+ 
+ /// A custom data directory override, set only by `set_custom_data_dir`.
+ /// This is used to override the default data directory location.
+diff --git a/crates/release_channel/Cargo.toml b/crates/release_channel/Cargo.toml
+index 0454e5c5cc..8a1e46552c 100644
+--- a/crates/release_channel/Cargo.toml
++++ b/crates/release_channel/Cargo.toml
+@@ -12,5 +12,6 @@ workspace = true
+ doctest = false
+ 
+ [dependencies]
++const_format.workspace = true
+ gpui.workspace = true
+ semver.workspace = true
+diff --git a/crates/release_channel/src/branding.rs b/crates/release_channel/src/branding.rs
+new file mode 100644
+index 0000000000..5d9e3141f1
+--- /dev/null
++++ b/crates/release_channel/src/branding.rs
+@@ -0,0 +1,65 @@
++//! Herdbell Editor's names and identifiers, kept here so that the rest of the
++//! code reads them from one place. The bundle scripts read the same names from
++//! `script/lib/branding.env`.
++
++use std::borrow::Cow;
++
++use const_format::concatcp;
++
++/// The app's name, as people see it.
++pub const APP_NAME: &str = "Herdbell Editor";
++
++/// The app's name in lowercase, for the folders and files that are named that
++/// way, such as Linux's folders.
++pub const APP_NAME_LOWERCASE: &str = "herdbell-editor";
++
++/// The command that opens the app from a terminal.
++pub const CLI_NAME: &str = "hbe";
++
++/// The macOS bundle identifier and the Linux app ID.
++pub const APP_ID: &str = "io.github.tabherd.HerdbellEditor";
++
++/// The Windows app ID, used for notifications and as the start of the Windows
++/// lock and pipe names.
++pub const WINDOWS_APP_ID: &str = "tabherd.HerdbellEditor";
++
++/// The scheme of links that open the app.
++pub const URL_SCHEME: &str = "herdbell-editor";
++
++/// The scheme the command uses to reach the running app.
++pub const CLI_URL_SCHEME: &str = "herdbell-editor-cli";
++
++/// The start of links that open the app.
++pub const URL_PREFIX: &str = concatcp!(URL_SCHEME, "://");
++
++/// The start of links the command uses to reach the running app.
++pub const CLI_URL_PREFIX: &str = concatcp!(CLI_URL_SCHEME, "://");
++
++/// The first port of the single-instance check on macOS. Zed's is 43737, and
++/// each release channel and user takes a port above it.
++pub const MACOS_INSTANCE_BASE_PORT: u16 = 47737;
++
++/// Rewrites a link to the app into the `zed://` or `zed-cli://` form that
++/// Zed's code reads, so that the same code handles both.
++pub fn zed_url(url: &str) -> Cow<'_, str> {
++    if let Some(rest) = url.strip_prefix(CLI_URL_PREFIX) {
++        Cow::Owned(format!("zed-cli://{rest}"))
++    } else if let Some(rest) = url.strip_prefix(URL_PREFIX) {
++        Cow::Owned(format!("zed://{rest}"))
++    } else {
++        Cow::Borrowed(url)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::zed_url;
++
++    #[test]
++    fn test_zed_url() {
++        assert_eq!(zed_url("herdbell-editor://settings"), "zed://settings");
++        assert_eq!(zed_url("herdbell-editor-cli://server"), "zed-cli://server");
++        assert_eq!(zed_url("zed://settings"), "zed://settings");
++        assert_eq!(zed_url("file:///tmp/a.txt"), "file:///tmp/a.txt");
++    }
++}
+diff --git a/crates/release_channel/src/lib.rs b/crates/release_channel/src/lib.rs
+index c79ca14b74..e3f82f1d19 100644
+--- a/crates/release_channel/src/lib.rs
++++ b/crates/release_channel/src/lib.rs
+@@ -2,8 +2,11 @@
+ 
+ #![deny(missing_docs)]
+ 
++pub mod branding;
++
+ use std::{env, str::FromStr, sync::LazyLock};
+ 
++use const_format::concatcp;
+ use gpui::{App, Global};
+ use semver::Version;
+ 
+@@ -44,10 +47,10 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
+ #[cfg(target_os = "windows")]
+ pub fn app_identifier() -> &'static str {
+     match *RELEASE_CHANNEL {
+-        ReleaseChannel::Dev => "Zed-Editor-Dev",
+-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
+-        ReleaseChannel::Preview => "Zed-Editor-Preview",
+-        ReleaseChannel::Stable => "Zed-Editor-Stable",
++        ReleaseChannel::Dev => concatcp!(branding::WINDOWS_APP_ID, "-Dev"),
++        ReleaseChannel::Nightly => concatcp!(branding::WINDOWS_APP_ID, "-Nightly"),
++        ReleaseChannel::Preview => concatcp!(branding::WINDOWS_APP_ID, "-Preview"),
++        ReleaseChannel::Stable => concatcp!(branding::WINDOWS_APP_ID, "-Stable"),
+     }
+ }
+ 
+@@ -205,10 +208,10 @@ impl ReleaseChannel {
+     /// Returns the display name for this [`ReleaseChannel`].
+     pub fn display_name(&self) -> &'static str {
+         match self {
+-            ReleaseChannel::Dev => "Zed Dev",
+-            ReleaseChannel::Nightly => "Zed Nightly",
+-            ReleaseChannel::Preview => "Zed Preview",
+-            ReleaseChannel::Stable => "Zed",
++            ReleaseChannel::Dev => concatcp!(branding::APP_NAME, " Dev"),
++            ReleaseChannel::Nightly => concatcp!(branding::APP_NAME, " Nightly"),
++            ReleaseChannel::Preview => concatcp!(branding::APP_NAME, " Preview"),
++            ReleaseChannel::Stable => branding::APP_NAME,
+         }
+     }
+ 
+@@ -227,10 +230,10 @@ impl ReleaseChannel {
+     /// This also has to match the bundle identifier for Zed on macOS.
+     pub fn app_id(&self) -> &'static str {
+         match self {
+-            ReleaseChannel::Dev => "dev.zed.Zed-Dev",
+-            ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
+-            ReleaseChannel::Preview => "dev.zed.Zed-Preview",
+-            ReleaseChannel::Stable => "dev.zed.Zed",
++            ReleaseChannel::Dev => concatcp!(branding::APP_ID, "-Dev"),
++            ReleaseChannel::Nightly => concatcp!(branding::APP_ID, "-Nightly"),
++            ReleaseChannel::Preview => concatcp!(branding::APP_ID, "-Preview"),
++            ReleaseChannel::Stable => branding::APP_ID,
+         }
+     }
+ 
+diff --git a/crates/util/src/util.rs b/crates/util/src/util.rs
+index a06f850ede..f8767453df 100644
+--- a/crates/util/src/util.rs
++++ b/crates/util/src/util.rs
+@@ -365,11 +365,12 @@ pub fn get_zed_cli_path() -> Result<PathBuf> {
+         // so here ./cli is for both installed and development builds.
+         &["./cli"]
+     } else if cfg!(target_os = "windows") {
+-        // bin/zed.exe is for installed builds, ./cli.exe is for development builds.
+-        &["bin/zed.exe", "./cli.exe"]
++        // bin/hbe.exe is for installed builds, ./cli.exe is for development builds.
++        // The command's name is release_channel's branding::CLI_NAME, which util can't depend on.
++        &["bin/hbe.exe", "./cli.exe"]
+     } else if cfg!(target_os = "linux") || cfg!(target_os = "freebsd") {
+         // bin is the standard, ./cli is for the target directory in development builds.
+-        &["../bin/zed", "./cli"]
++        &["../bin/hbe", "./cli"]
+     } else {
+         anyhow::bail!("unsupported platform for determining zed-cli path");
+     };
+diff --git a/crates/windows_resources/src/windows_resources.rs b/crates/windows_resources/src/windows_resources.rs
+index 3cc5e5ef7a..7ad40aa50e 100644
+--- a/crates/windows_resources/src/windows_resources.rs
++++ b/crates/windows_resources/src/windows_resources.rs
+@@ -43,11 +43,12 @@ const MANIFEST_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/resources/mani
+ 
+ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
+     let channel = option_env!("RELEASE_CHANNEL").unwrap_or("dev");
++    // The names are release_channel's branding ones, which build scripts can't depend on.
+     let (icon_filename, product_name) = match channel {
+-        "stable" => ("app-icon.ico", "Zed"),
+-        "preview" => ("app-icon-preview.ico", "Zed Preview"),
+-        "nightly" => ("app-icon-nightly.ico", "Zed Nightly"),
+-        _ => ("app-icon-dev.ico", "Zed Dev"),
++        "stable" => ("app-icon.ico", "Herdbell Editor"),
++        "preview" => ("app-icon-preview.ico", "Herdbell Editor Preview"),
++        "nightly" => ("app-icon-nightly.ico", "Herdbell Editor Nightly"),
++        _ => ("app-icon-dev.ico", "Herdbell Editor Dev"),
+     };
+     let icon = std::path::PathBuf::from(ICON_DIR).join(icon_filename);
+     let icon_escaped = icon.to_string_lossy().replace('\\', "\\\\");
+@@ -100,8 +101,8 @@ BEGIN
+             VALUE "FileVersion", "{pkg_version}\0"
+             VALUE "ProductName", "{product_name}\0"
+             VALUE "ProductVersion", "{product_version}\0"
+-            VALUE "CompanyName", "Zed Industries, Inc.\0"
+-            VALUE "LegalCopyright", "Copyright 2022 - 2025 Zed Industries, Inc.\0"
++            VALUE "CompanyName", "Tabherd\0"
++            VALUE "LegalCopyright", "Built from Zed, Copyright 2022 - 2025 Zed Industries, Inc., under the GNU GPL\0"
+         END
+     END
+     BLOCK "VarFileInfo"
+diff --git a/crates/zed/Cargo.toml b/crates/zed/Cargo.toml
+index 06b0ff374b..c9640bb7c0 100644
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -5,7 +5,7 @@ name = "zed"
+ version = "1.31.0"
+ publish.workspace = true
+ license = "GPL-3.0-or-later"
+-default-run = "zed"
++default-run = "herdbell-editor"
+ 
+ [lints]
+ workspace = true
+@@ -54,7 +54,7 @@ visual-tests = [
+ ]
+ 
+ [[bin]]
+-name = "zed"
++name = "herdbell-editor"
+ path = "src/main.rs"
+ 
+ [[bin]]
+@@ -288,39 +288,39 @@ repl = { workspace = true, features = ["test-support"] }
+ 
+ [package.metadata.bundle-dev]
+ icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
+-identifier = "dev.zed.Zed-Dev"
+-name = "Zed Dev"
++identifier = "io.github.tabherd.HerdbellEditor-Dev"
++name = "Herdbell Editor Dev"
+ category = "Developer Tool"
+ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+-osx_url_schemes = ["zed"]
++osx_url_schemes = ["herdbell-editor"]
+ 
+ [package.metadata.bundle-nightly]
+ icon = ["resources/app-icon-nightly@2x.png", "resources/app-icon-nightly.png"]
+-identifier = "dev.zed.Zed-Nightly"
+-name = "Zed Nightly"
++identifier = "io.github.tabherd.HerdbellEditor-Nightly"
++name = "Herdbell Editor Nightly"
+ category = "Developer Tool"
+ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+-osx_url_schemes = ["zed"]
++osx_url_schemes = ["herdbell-editor"]
+ 
+ [package.metadata.bundle-preview]
+ icon = ["resources/app-icon-preview@2x.png", "resources/app-icon-preview.png"]
+-identifier = "dev.zed.Zed-Preview"
+-name = "Zed Preview"
++identifier = "io.github.tabherd.HerdbellEditor-Preview"
++name = "Herdbell Editor Preview"
+ category = "Developer Tool"
+ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+-osx_url_schemes = ["zed"]
++osx_url_schemes = ["herdbell-editor"]
+ 
+ [package.metadata.bundle-stable]
+ icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]
+-identifier = "dev.zed.Zed"
+-name = "Zed"
++identifier = "io.github.tabherd.HerdbellEditor"
++name = "Herdbell Editor"
+ category = "Developer Tool"
+ osx_minimum_system_version = "12.0"
+ osx_info_plist_exts = ["resources/info/*"]
+-osx_url_schemes = ["zed"]
++osx_url_schemes = ["herdbell-editor"]
+ 
+ [package.metadata.cargo-shear]
+ ignored = ["profiling", "tracing"]
+diff --git a/crates/zed/resources/windows/zed.iss b/crates/zed/resources/windows/zed.iss
+index 4a0779556b..ffa81f0970 100644
+--- a/crates/zed/resources/windows/zed.iss
++++ b/crates/zed/resources/windows/zed.iss
+@@ -2,10 +2,10 @@
+ AppId={#AppId}
+ AppName={#AppName}
+ AppVerName={#AppDisplayName}
+-AppPublisher=Zed Industries
+-AppPublisherURL=https://www.zed.dev/
+-AppSupportURL=https://www.zed.dev/
+-AppUpdatesURL=https://www.zed.dev/
++AppPublisher={#AppPublisher}
++AppPublisherURL={#AppPublisherUrl}
++AppSupportURL={#AppPublisherUrl}
++AppUpdatesURL={#AppPublisherUrl}
+ DefaultGroupName={#AppName}
+ DisableProgramGroupPage=yes
+ DisableReadyPage=yes
+@@ -42,8 +42,8 @@ ArchitecturesAllowed=x64compatible
+ ArchitecturesInstallIn64BitMode=x64compatible
+ 
+ [Languages]
+-Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"; LicenseFile: "script\terms\terms.rtf"
+-Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"; LicenseFile: "script\terms\terms.rtf"
++Name: "english"; MessagesFile: "compiler:Default.isl,{#ResourcesDir}\messages\en.isl"
++Name: "simplifiedChinese"; MessagesFile: "{#ResourcesDir}\messages\Default.zh-cn.isl,{#ResourcesDir}\messages\zh-cn.isl"
+ 
+ [UninstallDelete]
+ ; Delete logs
+@@ -65,7 +65,7 @@ Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:Other}"
+ Name: "{app}"; AfterInstall: DisableAppDirInheritance
+ 
+ [Files]
+-Source: "{#ResourcesDir}\Zed.exe"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
++Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{code:GetInstallDir}"; Flags: ignoreversion
+ Source: "{#ResourcesDir}\bin\*"; DestDir: "{code:GetInstallDir}\bin"; Flags: ignoreversion
+ Source: "{#ResourcesDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion
+ Source: "{#ResourcesDir}\appx\*"; DestDir: "{app}\appx";  BeforeInstall: RemoveAppxPackage; AfterInstall: AddAppxPackage; Flags: ignoreversion; Check: IsWindows11OrLater
+@@ -1253,10 +1253,10 @@ Root: HKCU; Subkey: "Software\Classes\Drive\shell\{#RegValueName}\command"; Valu
+ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:AddToPath|{app}\bin}"; Tasks: addtopath; Check: NeedsAddToPath(ExpandConstant('{app}\bin'))
+ 
+ ; URI Scheme
+-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueData: "URL:zed Protocol"; Flags: uninsdeletekey
+-Root: HKCU; Subkey: "Software\Classes\zed"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
+-Root: HKCU; Subkey: "Software\Classes\zed\DefaultIcon"; ValueType: "string"; ValueData: "{app}\Zed.exe,1"
+-Root: HKCU; Subkey: "Software\Classes\zed\shell\open\command"; ValueType: "string"; ValueData: """{app}\Zed.exe"" ""%1"""
++Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}"; ValueType: "string"; ValueData: "URL:{#UrlScheme} Protocol"; Flags: uninsdeletekey
++Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}"; ValueType: "string"; ValueName: "URL Protocol"; ValueData: ""
++Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\DefaultIcon"; ValueType: "string"; ValueData: "{app}\{#AppExeName}.exe,1"
++Root: HKCU; Subkey: "Software\Classes\{#UrlScheme}\shell\open\command"; ValueType: "string"; ValueData: """{app}\{#AppExeName}.exe"" ""%1"""
+ 
+ [Code]
+ function WizardNotSilent(): Boolean;
+diff --git a/crates/zed/resources/windows/zed.sh b/crates/zed/resources/windows/zed.sh
+index 734b1a7eb0..4bdd090840 100644
+--- a/crates/zed/resources/windows/zed.sh
++++ b/crates/zed/resources/windows/zed.sh
+@@ -17,9 +17,9 @@ if [ $IN_WSL = true ]; then
+     if [ -z "$WSL_USER" ]; then
+         WSL_USER="$USERNAME"
+     fi
+-    "$ZED_PATH/zed.exe" --wsl "$WSL_USER@$WSL_DISTRO_NAME" "$@"
++    "$ZED_PATH/hbe.exe" --wsl "$WSL_USER@$WSL_DISTRO_NAME" "$@"
+     exit $?
+ else
+-    "$ZED_PATH/zed.exe" "$@"
++    "$ZED_PATH/hbe.exe" "$@"
+     exit $?
+ fi
+diff --git a/crates/zed/resources/zed.desktop.in b/crates/zed/resources/zed.desktop.in
+index eaace153dd..5ebbe80d12 100644
+--- a/crates/zed/resources/zed.desktop.in
++++ b/crates/zed/resources/zed.desktop.in
+@@ -13,7 +13,7 @@ Keywords=zed;
+ # To add Zed to "Open Folder With..." context menu, add `inode/directory` to the MimeType field (semicolon separated)
+ # Arch linux users have reported this setting Zed as default file browser. See https://github.com/zed-industries/zed/pull/39076 and related issues.
+ # If this happens to you, an unconfirmed fix may be to install Arch's `gnome-defaults-list` package.
+-MimeType=text/plain;application/x-zerosize;x-scheme-handler/zed;
++MimeType=text/plain;application/x-zerosize;x-scheme-handler/$APP_URL_SCHEME;
+ Actions=NewWorkspace;
+ 
+ [Desktop Action NewWorkspace]
+diff --git a/crates/zed/src/main.rs b/crates/zed/src/main.rs
+index b9eb541d87..39c0a21589 100644
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -12,7 +12,7 @@ const _: () = assert!(
+         .as_bytes()
+         .eq_ignore_ascii_case(env!("CARGO_BIN_NAME").as_bytes()),
+     "paths::APP_NAME_LOWERCASE must match the binary name. \
+-     Forks: update APP_NAME in crates/paths/src/paths.rs when renaming the binary.",
++     Update APP_NAME_LOWERCASE in crates/release_channel/src/branding.rs when renaming the binary.",
+ );
+ 
+ use agent_ui::AgentPanel;
+@@ -2286,6 +2286,8 @@ fn parse_url_arg(arg: &str, cx: &App) -> String {
+             if arg.starts_with("file://")
+                 || arg.starts_with("zed://")
+                 || arg.starts_with("zed-cli://")
++                || arg.starts_with(release_channel::branding::URL_PREFIX)
++                || arg.starts_with(release_channel::branding::CLI_URL_PREFIX)
+                 || arg.starts_with("ssh://")
+                 || parse_zed_link(arg, cx).is_some()
+             {
+diff --git a/crates/zed/src/zed.rs b/crates/zed/src/zed.rs
+index 4d13f97def..93a712d208 100644
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1289,7 +1289,8 @@ fn register_actions(
+                         Toast::new(
+                             NotificationId::unique::<RegisterZedScheme>(),
+                             format!(
+-                                "zed:// links will now open in {}.",
++                                "{} links will now open in {}.",
++                                release_channel::branding::URL_PREFIX,
+                                 ReleaseChannel::global(cx).display_name()
+                             ),
+                         ),
+@@ -1633,6 +1634,13 @@ fn open_about_window(cx: &mut App) {
+                             .items_center()
+                             .child(img(self.app_icon.clone()).size_16().flex_none())
+                             .child(Headline::new(self.message.clone()))
++                            .child(
++                                Label::new(
++                                    "Built from Zed, by Zed Industries, Inc., under the GNU GPL.",
++                                )
++                                .color(Color::Muted)
++                                .size(LabelSize::Small),
++                            )
+                             .when_some(self.commit.clone(), |this, commit| {
+                                 this.child(
+                                     Label::new("Commit")
+@@ -1721,14 +1729,14 @@ fn open_about_window(cx: &mut App) {
+ 
+     let window_size = Size {
+         width: px(440.),
+-        height: px(300.),
++        height: px(320.),
+     };
+     let display_id = cx.active_display().map(|display| display.id());
+ 
+     cx.open_window(
+         WindowOptions {
+             titlebar: Some(TitlebarOptions {
+-                title: Some("About Zed".into()),
++                title: Some(format!("About {}", ReleaseChannel::global(cx).display_name()).into()),
+                 appears_transparent: true,
+                 traffic_light_position: Some(point(px(12.), px(12.))),
+             }),
+diff --git a/crates/zed/src/zed/app_menus.rs b/crates/zed/src/zed/app_menus.rs
+index aff790d5cc..2e9e82f352 100644
+--- a/crates/zed/src/zed/app_menus.rs
++++ b/crates/zed/src/zed/app_menus.rs
+@@ -68,10 +68,13 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+ 
+     vec![
+         Menu {
+-            name: "Zed".into(),
++            name: release_channel::branding::APP_NAME.into(),
+             disabled: false,
+             items: vec![
+-                MenuItem::action("About Zed", zed_actions::About),
++                MenuItem::action(
++                    format!("About {}", release_channel::branding::APP_NAME),
++                    zed_actions::About,
++                ),
+                 MenuItem::action("Check for Updates", auto_update::Check),
+                 MenuItem::separator(),
+                 MenuItem::submenu(Menu::new("Settings").items([
+@@ -103,13 +106,19 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+                 MenuItem::action("Install CLI", install_cli::InstallCliBinary),
+                 MenuItem::separator(),
+                 #[cfg(target_os = "macos")]
+-                MenuItem::action("Hide Zed", super::Hide),
++                MenuItem::action(
++                    format!("Hide {}", release_channel::branding::APP_NAME),
++                    super::Hide,
++                ),
+                 #[cfg(target_os = "macos")]
+                 MenuItem::action("Hide Others", super::HideOthers),
+                 #[cfg(target_os = "macos")]
+                 MenuItem::action("Show All", super::ShowAll),
+                 MenuItem::separator(),
+-                MenuItem::action("Quit Zed", Quit),
++                MenuItem::action(
++                    format!("Quit {}", release_channel::branding::APP_NAME),
++                    Quit,
++                ),
+             ],
+         },
+         Menu {
+diff --git a/crates/zed/src/zed/mac_only_instance.rs b/crates/zed/src/zed/mac_only_instance.rs
+index eec89dee8f..510e05cd94 100644
+--- a/crates/zed/src/zed/mac_only_instance.rs
++++ b/crates/zed/src/zed/mac_only_instance.rs
+@@ -22,16 +22,17 @@ fn address() -> SocketAddr {
+     // interleaving the ports between different users and different release channels.
+     //
+     // On macOS user IDs start at 501 and on Linux they start at 1000. The first user
+-    // on a Mac with ID 501 running a dev channel build will use port 44238, and the
+-    // second user with ID 502 will use port 44239, and so on. User 501 will use ports
+-    // 44338, 44438, and 44538 for the preview, stable, and nightly channels,
+-    // respectively. User 502 will use ports 44339, 44439, and 44539 for the preview,
++    // on a Mac with ID 501 running a dev channel build will use port 48238, and the
++    // second user with ID 502 will use port 48239, and so on. User 501 will use ports
++    // 48338, 48438, and 48538 for the preview, stable, and nightly channels,
++    // respectively. User 502 will use ports 48339, 48439, and 48539 for the preview,
+     // stable, and nightly channels, respectively.
++    let base_port = release_channel::branding::MACOS_INSTANCE_BASE_PORT;
+     let port = match *release_channel::RELEASE_CHANNEL {
+-        ReleaseChannel::Dev => 43737,
+-        ReleaseChannel::Preview => 43737 + USER_BLOCK,
+-        ReleaseChannel::Stable => 43737 + (2 * USER_BLOCK),
+-        ReleaseChannel::Nightly => 43737 + (3 * USER_BLOCK),
++        ReleaseChannel::Dev => base_port,
++        ReleaseChannel::Preview => base_port + USER_BLOCK,
++        ReleaseChannel::Stable => base_port + (2 * USER_BLOCK),
++        ReleaseChannel::Nightly => base_port + (3 * USER_BLOCK),
+     };
+     let uid = getuid().as_raw();
+     // Ensure that the user ID is not too large to avoid overflow when
+@@ -45,12 +46,7 @@ fn address() -> SocketAddr {
+ }
+ 
+ fn instance_handshake() -> &'static str {
+-    match *release_channel::RELEASE_CHANNEL {
+-        ReleaseChannel::Dev => "Zed Editor Dev Instance Running",
+-        ReleaseChannel::Nightly => "Zed Editor Nightly Instance Running",
+-        ReleaseChannel::Preview => "Zed Editor Preview Instance Running",
+-        ReleaseChannel::Stable => "Zed Editor Stable Instance Running",
+-    }
++    release_channel::RELEASE_CHANNEL.app_id()
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+diff --git a/crates/zed/src/zed/open_listener.rs b/crates/zed/src/zed/open_listener.rs
+index 5bd23af02d..8ddf37f48f 100644
+--- a/crates/zed/src/zed/open_listener.rs
++++ b/crates/zed/src/zed/open_listener.rs
+@@ -155,6 +155,7 @@ impl OpenRequest {
+         }
+ 
+         for url in request.urls {
++            let url = release_channel::branding::zed_url(&url).into_owned();
+             if let Some(server_name) = url.strip_prefix("zed-cli://") {
+                 this.kind = Some(OpenRequestKind::CliConnection(connect_to_cli(server_name)?));
+             } else if let Some(action_index) = url.strip_prefix("zed-dock-action://") {
+diff --git a/crates/zed/src/zed/open_url_modal.rs b/crates/zed/src/zed/open_url_modal.rs
+index d143dc0ba0..51a2dea6ca 100644
+--- a/crates/zed/src/zed/open_url_modal.rs
++++ b/crates/zed/src/zed/open_url_modal.rs
+@@ -54,7 +54,11 @@ impl OpenUrlModal {
+         }
+ 
+         // Handle zed:// URLs internally.
+-        if url.starts_with("zed://") || url.starts_with("zed-cli://") {
++        if url.starts_with("zed://")
++            || url.starts_with("zed-cli://")
++            || url.starts_with(release_channel::branding::URL_PREFIX)
++            || url.starts_with(release_channel::branding::CLI_URL_PREFIX)
++        {
+             OpenListener::global(cx).open(RawOpenRequest {
+                 urls: vec![url],
+                 ..Default::default()
+diff --git a/crates/zed/src/zed/windows_only_instance.rs b/crates/zed/src/zed/windows_only_instance.rs
+index a86f8a83c3..49ac348c9c 100644
+--- a/crates/zed/src/zed/windows_only_instance.rs
++++ b/crates/zed/src/zed/windows_only_instance.rs
+@@ -112,6 +112,7 @@ fn split_paths_and_urls(paths_or_urls: &[String]) -> (Vec<String>, Vec<String>)
+     let mut urls = vec![];
+     for path in paths_or_urls {
+         if path.starts_with("zed://")
++            || path.starts_with(release_channel::branding::URL_PREFIX)
+             || path.starts_with("http://")
+             || path.starts_with("https://")
+             || path.starts_with("file://")
+@@ -137,7 +138,7 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
+ 
+     let (server, server_name) =
+         IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
+-    let url = format!("zed-cli://{server_name}");
++    let url = format!("{}{server_name}", release_channel::branding::CLI_URL_PREFIX);
+ 
+     let request = {
+         let (paths, urls) = split_paths_and_urls(&args.paths_or_urls);
+diff --git a/script/bundle-linux b/script/bundle-linux
+index 25dc889685..042a72390e 100755
+--- a/script/bundle-linux
++++ b/script/bundle-linux
+@@ -2,6 +2,7 @@
+ 
+ set -euxo pipefail
+ source script/lib/blob-store.sh
++source script/lib/branding.env
+ 
+ # Function for displaying help info
+ help_info() {
+@@ -126,7 +127,7 @@ if [[ ! "$lld_version" =~ LLD\ ([0-9]+)\. ]] || (( BASH_REMATCH[1] < 12 )); then
+ fi
+ 
+ # Build binary in release mode
+-cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package zed --bin zed -- -C linker="$CC" -C llvm-args=-addrsig -C link-arg=-fuse-ld=lld -C link-arg=--ld-path="$lld" -C link-arg=-Wl,--icf=safe
++cargo --config .cargo/bundle-config.toml rustc --release --target "${target_triple}" --package zed --bin "${APP_NAME_LOWERCASE}" -- -C linker="$CC" -C llvm-args=-addrsig -C link-arg=-fuse-ld=lld -C link-arg=--ld-path="$lld" -C link-arg=-Wl,--icf=safe
+ cargo --config .cargo/bundle-config.toml build --release --target "${target_triple}" --package cli
+ # Build remote_server in separate invocation to prevent feature unification from other crates
+ # from influencing dynamic libraries required by it.
+@@ -143,7 +144,7 @@ if ! "$skip_sentry"; then
+     for attempt in 1 2 3; do
+         echo "Attempting sentry upload (attempt $attempt/3)..."
+         if sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev \
+-            "${target_dir}/${target_triple}"/release/zed \
++            "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" \
+             "${target_dir}/${remote_server_triple}"/release/remote-server; then
+             echo "Sentry upload successful on attempt $attempt"
+             break
+@@ -162,7 +163,7 @@ fi
+ # is skipped.
+ # We use llvm-objcopy because GNU objcopy on older distros (e.g. Ubuntu 20.04)
+ # doesn't understand CREL sections produced by newer LLVM.
+-llvm-objcopy --only-keep-debug "${target_dir}/${target_triple}/release/zed" "${target_dir}/${target_triple}/release/zed.dbg"
++llvm-objcopy --only-keep-debug "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}.dbg"
+ llvm-objcopy --only-keep-debug "${target_dir}/${remote_server_triple}/release/remote-server" "${target_dir}/${remote_server_triple}/release/remote-server.dbg"
+ 
+ # Ensure that remote_server does not depend on libssl nor libcrypto, as we got rid of these deps.
+@@ -183,13 +184,13 @@ fi
+ # into a temp directory.
+ temp_dir=$(mktemp -d)
+ trap 'rm -rf "$temp_dir"' EXIT
+-zed_dir="${temp_dir}/zed$suffix.app"
++zed_dir="${temp_dir}/${APP_NAME_LOWERCASE}$suffix.app"
+ 
+ # Cargo may reuse its outputs on the next invocation. Strip packaging copies
+ # so reruns still upload full ELFs and extract complete debug companions.
+ mkdir -p "${zed_dir}/bin" "${zed_dir}/libexec"
+-llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/zed" "${zed_dir}/libexec/zed-editor"
+-llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/zed"
++llvm-objcopy --strip-unneeded "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" "${zed_dir}/libexec/${APP_NAME_LOWERCASE}"
++llvm-objcopy --strip-debug --discard-all "${target_dir}/${target_triple}/release/cli" "${zed_dir}/bin/${CLI_NAME}"
+ llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/release/remote-server" "${temp_dir}/remote_server"
+ 
+ # Libs
+@@ -200,7 +201,7 @@ llvm-objcopy --strip-debug --discard-all "${target_dir}/${remote_server_triple}/
+ # get dlopen'd are built against the system GLib, and resolving them against an
+ # older bundled copy fails with missing symbols.
+ find_libs() {
+-    ldd ${target_dir}/${target_triple}/release/zed |\
++    ldd "${target_dir}/${target_triple}/release/${APP_NAME_LOWERCASE}" |\
+         cut -d' ' -f3 |\
+         grep -v '\<\(libc.so\|libgcc_s.so\|libm.so\|libpthread.so\|libdl.so\|libasound.so\)' |\
+         grep -v '\<\(libglib-2.0.so\|libgobject-2.0.so\|libgio-2.0.so\|libgmodule-2.0.so\|libpcre.so\|libpcre2-8.so\|libmount.so\|libblkid.so\|libselinux.so\|libffi.so\|libresolv.so\|libz.so\)'
+@@ -212,27 +213,27 @@ cp $(find_libs) "${zed_dir}/lib"
+ 
+ # Icons
+ mkdir -p "${zed_dir}/share/icons/hicolor/512x512/apps"
+-cp "crates/zed/resources/app-icon$suffix.png" "${zed_dir}/share/icons/hicolor/512x512/apps/zed.png"
++cp "crates/zed/resources/app-icon$suffix.png" "${zed_dir}/share/icons/hicolor/512x512/apps/${APP_NAME_LOWERCASE}.png"
+ mkdir -p "${zed_dir}/share/icons/hicolor/1024x1024/apps"
+-cp "crates/zed/resources/app-icon$suffix@2x.png" "${zed_dir}/share/icons/hicolor/1024x1024/apps/zed.png"
++cp "crates/zed/resources/app-icon$suffix@2x.png" "${zed_dir}/share/icons/hicolor/1024x1024/apps/${APP_NAME_LOWERCASE}.png"
+ 
+ # .desktop
+ export DO_STARTUP_NOTIFY="true"
+-export APP_CLI="zed"
+-export APP_ICON="zed"
++export APP_CLI="${CLI_NAME}"
++export APP_ICON="${APP_NAME_LOWERCASE}"
+ export APP_ARGS="%U"
++export APP_URL_SCHEME="${URL_SCHEME}"
+ if [[ "$channel" == "preview" ]]; then
+-  export APP_NAME="Zed Preview"
+-  APP_ID="dev.zed.Zed-Preview"
++  export APP_NAME="${APP_NAME} Preview"
++  APP_ID="${APP_ID}-Preview"
+ elif [[ "$channel" == "nightly" ]]; then
+-  export APP_NAME="Zed Nightly"
+-  APP_ID="dev.zed.Zed-Nightly"
++  export APP_NAME="${APP_NAME} Nightly"
++  APP_ID="${APP_ID}-Nightly"
+ elif [[ "$channel" == "dev" ]]; then
+-  export APP_NAME="Zed Devel"
+-  APP_ID="dev.zed.Zed-Dev"
++  export APP_NAME="${APP_NAME} Devel"
++  APP_ID="${APP_ID}-Dev"
+ else
+-  export APP_NAME="Zed"
+-  APP_ID="dev.zed.Zed"
++  export APP_NAME
+ fi
+ 
+ mkdir -p "${zed_dir}/share/applications"
+@@ -244,11 +245,11 @@ cp "assets/licenses.md" "${zed_dir}/licenses.md"
+ 
+ # Create archive out of everything that's in the temp directory
+ arch=$(uname -m)
+-archive="zed-linux-${arch}.tar.gz"
++archive="${APP_NAME_LOWERCASE}-linux-${arch}.tar.gz"
+ 
+ rm -rf "${archive}"
+-remove_match="zed(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
++remove_match="${APP_NAME_LOWERCASE}(-[a-zA-Z0-9]+)?-linux-$(uname -m)\.tar\.gz"
+ ls "${target_dir}/release" | grep -E ${remove_match} | xargs -d "\n" -I {} rm -f "${target_dir}/release/{}" || true
+-tar -czvf "${target_dir}/release/$archive" -C ${temp_dir} "zed$suffix.app"
++tar -czvf "${target_dir}/release/$archive" -C ${temp_dir} "${APP_NAME_LOWERCASE}$suffix.app"
+ 
+ gzip -f --stdout --best "${temp_dir}/remote_server" > "${target_dir}/zed-remote-server-linux-${arch}.gz"
+diff --git a/script/bundle-mac b/script/bundle-mac
+index 1eddc22775..c7b961e7bd 100755
+--- a/script/bundle-mac
++++ b/script/bundle-mac
+@@ -2,6 +2,7 @@
+ 
+ set -euo pipefail
+ source script/lib/blob-store.sh
++source script/lib/branding.env
+ 
+ build_flag="--release"
+ zed_features=""
+@@ -107,7 +108,7 @@ rustup target add $target_triple
+ 
+ echo "Compiling zed binaries"
+ if [[ "$target_dir" = "release" ]]; then
+-    cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin zed --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
++    cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin "${APP_NAME_LOWERCASE}" --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
+     cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple
+ else
+     cargo --config .cargo/bundle-config.toml build ${build_flag} ${zed_features} --package zed --package cli --target $target_triple
+@@ -233,15 +234,12 @@ function sign_app_binaries() {
+     echo "Downloading git binary"
+     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
+ 
+-    # Note: The app identifier for our development builds is the same as the app identifier for nightly.
+-    cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
+-
+     if [[ $can_code_sign = true ]]; then
+         echo "Code signing binaries"
+         # sequence of codesign commands modeled after this example: https://developer.apple.com/forums/thread/701514
+         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/cli" -v
+         /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/git" -v
+-        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/zed" -v
++        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/${APP_NAME_LOWERCASE}" -v
+         /usr/bin/codesign --force --timestamp --options runtime --entitlements crates/zed/resources/zed.entitlements --sign "$IDENTITY" "${app_path}" -v
+     else
+         echo "One or more of the following variables are missing: MACOS_CERTIFICATE, MACOS_CERTIFICATE_PASSWORD, APPLE_NOTARIZATION_KEY, APPLE_NOTARIZATION_KEY_ID, APPLE_NOTARIZATION_ISSUER_ID"
+@@ -283,7 +281,7 @@ function sign_app_binaries() {
+     else
+         dmg_target_directory="target/${target_triple}/${target_dir}"
+         dmg_source_directory="${dmg_target_directory}/dmg"
+-        dmg_file_path="${dmg_target_directory}/Zed-${arch_suffix}.dmg"
++        dmg_file_path="${dmg_target_directory}/${APP_NAME_LOWERCASE}-macos-${arch_suffix}.dmg"
+         xcode_bin_dir_path="$(xcode-select -p)/usr/bin"
+ 
+         rm -rf ${dmg_source_directory}
+@@ -295,17 +293,13 @@ function sign_app_binaries() {
+         ln -s /Applications ${dmg_source_directory}
+ 
+         echo "Creating final DMG at ${dmg_file_path} using ${dmg_source_directory}"
+-        hdiutil create -volname Zed -srcfolder "${dmg_source_directory}" -ov -format UDZO "${dmg_file_path}"
++        hdiutil create -volname "${APP_NAME}" -srcfolder "${dmg_source_directory}" -ov -format UDZO "${dmg_file_path}"
+ 
+         # If someone runs this bundle script locally, a symlink will be placed in `dmg_source_directory`.
+         # This symlink causes CPU issues with Zed if the Zed codebase is the project being worked on, so we simply remove it for now.
+         echo "Removing symlink to /Applications from ${dmg_source_directory}"
+         rm ${dmg_source_directory}/Applications
+ 
+-        echo "Adding license agreement to DMG"
+-        npm install --global dmg-license minimist
+-        dmg-license script/terms/terms.json "${dmg_file_path}"
+-
+         if [[ $can_code_sign = true ]]; then
+             echo "Notarizing DMG with Apple"
+             /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "$(pwd)/${dmg_file_path}" -v
+@@ -336,7 +330,7 @@ function extract_debug_symbols() {
+         return
+     fi
+     debug_symbols_extracted=true
+-    if ! dsymutil --flat "target/${target_triple}/${target_dir}/zed" 2> target/dsymutil.log; then
++    if ! dsymutil --flat "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}" 2> target/dsymutil.log; then
+         echo "dsymutil failed"
+         cat target/dsymutil.log
+         exit 1
+@@ -358,7 +352,7 @@ function upload_debug_symbols() {
+         for attempt in 1 2 3; do
+             echo "Sentry upload attempt $attempt..."
+             if sentry-cli debug-files upload --include-sources --wait -p zed -o zed-dev \
+-                "target/${target_triple}/${target_dir}/zed.dwarf" \
++                "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}.dwarf" \
+                 "target/${target_triple}/${target_dir}/remote-server.dwarf"; then
+                 break
+             else
+@@ -381,12 +375,12 @@ upload_debug_symbols
+ # also keep symbols recoverable when the sentry upload is skipped.
+ if [[ "$target_dir" == "release" && "$local_install" != true ]]; then
+     extract_debug_symbols
+-    strip -x "target/${target_triple}/${target_dir}/zed"
++    strip -x "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}"
+     strip -x "target/${target_triple}/${target_dir}/cli"
+     strip -x "target/${target_triple}/${target_dir}/remote-server"
+ fi
+ 
+-cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
++cp "target/${target_triple}/${target_dir}/${APP_NAME_LOWERCASE}" "${app_path}/Contents/MacOS/${APP_NAME_LOWERCASE}"
+ cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
+ sign_app_binaries
+ 
+diff --git a/script/bundle-windows.ps1 b/script/bundle-windows.ps1
+index c3e6a688ef..81a28f6d93 100644
+--- a/script/bundle-windows.ps1
++++ b/script/bundle-windows.ps1
+@@ -8,6 +8,13 @@ Param(
+ 
+ . "$PSScriptRoot/lib/workspace.ps1"
+ 
++$Branding = @{}
++foreach ($line in Get-Content "$PSScriptRoot/lib/branding.env") {
++    if ($line -match '^(\w+)="(.*)"$') {
++        $Branding[$Matches[1]] = $Matches[2]
++    }
++}
++
+ # https://stackoverflow.com/questions/57949031/powershell-script-stops-if-program-fails-like-bash-set-o-errexit
+ $ErrorActionPreference = 'Stop'
+ $PSNativeCommandUseErrorActionPreference = $true
+@@ -115,9 +122,9 @@ function GenerateLicenses {
+ 
+ function BuildZedAndItsFriends {
+     Write-Output "Building Zed and its friends, for channel: $channel"
+-    # Build zed.exe, cli.exe and auto-update-helper.exe
++    # Build herdbell-editor.exe, cli.exe and auto-update-helper.exe
+     cargo --config .cargo/bundle-config.toml build --release --package zed --package cli --package auto_update_helper --target $target
+-    Copy-Item -Path ".\$CargoOutDir\zed.exe" -Destination "$innoDir\Zed.exe" -Force
++    Copy-Item -Path ".\$CargoOutDir\$($Branding.APP_NAME_LOWERCASE).exe" -Destination "$innoDir\$($Branding.APP_NAME_LOWERCASE).exe" -Force
+     Copy-Item -Path ".\$CargoOutDir\cli.exe" -Destination "$innoDir\cli.exe" -Force
+     Copy-Item -Path ".\$CargoOutDir\auto-update-helper.exe" -Destination "$innoDir\auto_update_helper.exe" -Force
+     # Build explorer_command_injector.dll
+@@ -158,7 +165,7 @@ function BuildRemoteServer {
+ 
+ function ZipZedAndItsFriendsDebug {
+     $items = @(
+-        ".\$CargoOutDir\zed.pdb",
++        ".\$CargoOutDir\$($Branding.APP_NAME_LOWERCASE -replace '-', '_').pdb",
+         ".\$CargoOutDir\cli.pdb",
+         ".\$CargoOutDir\auto_update_helper.pdb",
+         ".\$CargoOutDir\explorer_command_injector.pdb",
+@@ -220,7 +227,7 @@ function SignZedAndItsFriends {
+         return
+     }
+ 
+-    $files = "$innoDir\Zed.exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
++    $files = "$innoDir\$($Branding.APP_NAME_LOWERCASE).exe,$innoDir\cli.exe,$innoDir\auto_update_helper.exe,$innoDir\zed_explorer_command_injector.dll,$innoDir\zed_explorer_command_injector.appx"
+     & "$innoDir\sign.ps1" $files
+ }
+ 
+@@ -235,8 +242,8 @@ function DownloadConpty {
+ function CollectFiles {
+     Move-Item -Path "$innoDir\zed_explorer_command_injector.appx" -Destination "$innoDir\appx\zed_explorer_command_injector.appx" -Force
+     Move-Item -Path "$innoDir\zed_explorer_command_injector.dll" -Destination "$innoDir\appx\zed_explorer_command_injector.dll" -Force
+-    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\zed.exe" -Force
+-    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\zed" -Force
++    Move-Item -Path "$innoDir\cli.exe" -Destination "$innoDir\bin\$($Branding.CLI_NAME).exe" -Force
++    Move-Item -Path "$innoDir\zed.sh" -Destination "$innoDir\bin\$($Branding.CLI_NAME)" -Force
+     Move-Item -Path "$innoDir\auto_update_helper.exe" -Destination "$innoDir\tools\auto_update_helper.exe" -Force
+     if($Architecture -eq "aarch64") {
+         New-Item -Type Directory -Path "$innoDir\arm64" -Force
+@@ -256,63 +263,22 @@ function BuildInstaller {
+     $issFilePath = "$innoDir\zed.iss"
+     switch ($channel) {
+         "stable" {
+-            $appId = "{{2DB0DA96-CA55-49BB-AF4F-64AF36A86712}"
++            $appId = "{{$($Branding.WINDOWS_INSTALLER_GUID)}"
+             $appIconName = "app-icon"
+-            $appName = "Zed"
+-            $appDisplayName = "Zed"
+-            $appSetupName = "Zed-$Architecture"
+-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+-            $appMutex = "Zed-Stable-Instance-Mutex"
+-            $appExeName = "Zed"
+-            $regValueName = "Zed"
+-            $appUserId = "ZedIndustries.Zed"
+-            $appShellNameShort = "Z&ed"
+-            $appAppxFullName = "ZedIndustries.Zed_1.0.0.0_neutral__japxn1gcva8rg"
+-        }
+-        "preview" {
+-            $appId = "{{F70E4811-D0E2-4D88-AC99-D63752799F95}"
+-            $appIconName = "app-icon-preview"
+-            $appName = "Zed Preview"
+-            $appDisplayName = "Zed Preview"
+-            $appSetupName = "Zed-$Architecture"
+-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+-            $appMutex = "Zed-Preview-Instance-Mutex"
+-            $appExeName = "Zed"
+-            $regValueName = "ZedPreview"
+-            $appUserId = "ZedIndustries.Zed.Preview"
+-            $appShellNameShort = "Z&ed Preview"
+-            $appAppxFullName = "ZedIndustries.Zed.Preview_1.0.0.0_neutral__japxn1gcva8rg"
+-        }
+-        "nightly" {
+-            $appId = "{{1BDB21D3-14E7-433C-843C-9C97382B2FE0}"
+-            $appIconName = "app-icon-nightly"
+-            $appName = "Zed Nightly"
+-            $appDisplayName = "Zed Nightly"
+-            $appSetupName = "Zed-$Architecture"
+-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+-            $appMutex = "Zed-Nightly-Instance-Mutex"
+-            $appExeName = "Zed"
+-            $regValueName = "ZedNightly"
+-            $appUserId = "ZedIndustries.Zed.Nightly"
+-            $appShellNameShort = "Z&ed Editor Nightly"
+-            $appAppxFullName = "ZedIndustries.Zed.Nightly_1.0.0.0_neutral__japxn1gcva8rg"
+-        }
+-        "dev" {
+-            $appId = "{{8357632E-24A4-4F32-BA97-E575B4D1FE5D}"
+-            $appIconName = "app-icon-dev"
+-            $appName = "Zed Dev"
+-            $appDisplayName = "Zed Dev"
+-            $appSetupName = "Zed-$Architecture"
+-            # The mutex name here should match the mutex name in crates\zed\src\zed\windows_only_instance.rs
+-            $appMutex = "Zed-Dev-Instance-Mutex"
+-            $appExeName = "Zed"
+-            $regValueName = "ZedDev"
+-            $appUserId = "ZedIndustries.Zed.Dev"
+-            $appShellNameShort = "Z&ed Dev"
+-            $appAppxFullName = "ZedIndustries.Zed.Dev_1.0.0.0_neutral__japxn1gcva8rg"
++            $appName = $Branding.APP_NAME
++            $appDisplayName = $Branding.APP_NAME
++            $appSetupName = "$($Branding.APP_NAME_LOWERCASE)-windows-$Architecture"
++            # The mutex name here should match release_channel::app_identifier, used in crates\zed\src\zed\windows_only_instance.rs
++            $appMutex = "$($Branding.WINDOWS_APP_ID)-Stable-Instance-Mutex"
++            $appExeName = $Branding.APP_NAME_LOWERCASE
++            # The context menu's registry key here should match the one in crates\explorer_command_injector.
++            $regValueName = $Branding.WINDOWS_REGISTRY_NAME
++            $appUserId = $Branding.WINDOWS_APP_ID
++            $appShellNameShort = "&$($Branding.APP_NAME)"
++            $appAppxFullName = $Branding.WINDOWS_APPX_FULL_NAME
+         }
+         default {
+-            Write-Error "can't bundle installer for $channel."
++            Write-Error "can't bundle installer for ${channel}: $($Branding.APP_NAME) bundles only its stable channel."
+             exit 1
+         }
+     }
+@@ -338,6 +304,9 @@ function BuildInstaller {
+         "Version"        = "$env:RELEASE_VERSION"
+         "SourceDir"      = "$env:ZED_WORKSPACE"
+         "AppxFullName"   = $appAppxFullName
++        "AppPublisher"   = $Branding.PUBLISHER
++        "AppPublisherUrl" = $Branding.PUBLISHER_URL
++        "UrlScheme"      = $Branding.URL_SCHEME
+     }
+ 
+     $defs = @()
+diff --git a/script/debug-cli b/script/debug-cli
+index 65017cd456..77575ead27 100755
+--- a/script/debug-cli
++++ b/script/debug-cli
+@@ -1,3 +1,3 @@
+ #!/usr/bin/env bash
+ 
+-cargo build -p zed && cargo run -p cli -- --foreground --zed=${CARGO_TARGET_DIR:-target}/debug/zed "$@"
++cargo build -p zed && cargo run -p cli -- --foreground --zed=${CARGO_TARGET_DIR:-target}/debug/herdbell-editor "$@"
+diff --git a/script/lib/branding.env b/script/lib/branding.env
+new file mode 100644
+index 0000000000..1bd71fd44e
+--- /dev/null
++++ b/script/lib/branding.env
+@@ -0,0 +1,17 @@
++# Herdbell Editor's names, for the bundle scripts, as KEY="value" lines that
++# Bash can source and PowerShell can read. The app reads the same names from
++# crates/release_channel/src/branding.rs, so change the two together.
++APP_NAME="Herdbell Editor"
++APP_NAME_LOWERCASE="herdbell-editor"
++CLI_NAME="hbe"
++APP_ID="io.github.tabherd.HerdbellEditor"
++WINDOWS_APP_ID="tabherd.HerdbellEditor"
++URL_SCHEME="herdbell-editor"
++PUBLISHER="Tabherd"
++PUBLISHER_URL="https://github.com/tabherd/herdbell-editor"
++# Windows uses these to tell Herdbell Editor's installation from Zed's.
++WINDOWS_INSTALLER_GUID="B60D178C-1A2B-429D-93EC-B6E3B1DC1ECF"
++WINDOWS_REGISTRY_NAME="HerdbellEditor"
++# The package that adds "Open with Herdbell Editor" to Explorer, as named in
++# crates/explorer_command_injector/AppxManifest.xml.
++WINDOWS_APPX_FULL_NAME="tabherd.HerdbellEditor_1.0.0.0_neutral__516qeqthyc11e"
+diff --git a/script/zed-local b/script/zed-local
+index d07eb21cba..35291ccc8b 100755
+--- a/script/zed-local
++++ b/script/zed-local
+@@ -164,10 +164,10 @@ if (user) {
+ }
+ 
+ let buildArgs = ["build"];
+-let zedBinary = "target/debug/zed";
++let zedBinary = "target/debug/herdbell-editor";
+ if (isReleaseMode) {
+   buildArgs.push("--release");
+-  zedBinary = "target/release/zed";
++  zedBinary = "target/release/herdbell-editor";
+ }
+ 
+ try {
